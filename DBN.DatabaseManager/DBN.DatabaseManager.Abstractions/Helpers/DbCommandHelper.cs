@@ -14,7 +14,15 @@ namespace DBN.DatabaseManager.Abstractions.Helpers
 
             if (parameters?.Length > 0)
             {
-                command.Parameters.AddRange(parameters);
+                foreach (var parameter in parameters)
+                {
+                    if (parameter.Value is null)
+                    {
+                        parameter.Value = DBNull.Value;
+                    }
+
+                    command.Parameters.Add(parameter);
+                }
             }
 
             if (transaction != null)

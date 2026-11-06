@@ -54,11 +54,11 @@ namespace DBN.DatabaseManager.Tests
 
             services.AddScoped<IIrisDbManager>(provider => new IrisDbManager(configuration.GetConnectionString("IRIS")!, provider, $"{FactoryEnumType.Iris.ToString()}2"));
 
-            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db")));
+            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db;Pooling=false;")));
 
-            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db"), provider, $"{FactoryEnumType.Sqlite.ToString()}1"));
+            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db;Pooling=false;"), provider, $"{FactoryEnumType.Sqlite.ToString()}1"));
 
-            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db"), provider, $"{FactoryEnumType.Sqlite.ToString()}2"));
+            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db;Pooling=false;"), provider, $"{FactoryEnumType.Sqlite.ToString()}2"));
 
             services.AddScoped<IMariaDbManager>(provider => new MariaDbManager(configuration.GetConnectionString("MARIADB")!));
 
@@ -77,19 +77,51 @@ namespace DBN.DatabaseManager.Tests
 
         public IDbManager GetProvider(FactoryEnumType provider)
         {
-            return provider switch
+            var identifier = "DEFAULT_CONNECTION";
+
+            if (provider == FactoryEnumType.SqlServer)
             {
-                FactoryEnumType.SqlServer => ServiceProvider.GetRequiredService<ISqlServerDbManager>(),
-                FactoryEnumType.Sqlite => ServiceProvider.GetRequiredService<ISQLiteDbManager>(),
-                FactoryEnumType.MySQL => ServiceProvider.GetRequiredService<IMySqlDbManager>(),
-                FactoryEnumType.MariaDb => ServiceProvider.GetRequiredService<IMariaDbManager>(),
-                FactoryEnumType.Oracle => ServiceProvider.GetRequiredService<IOracleDbManager>(),
-                FactoryEnumType.Iris => ServiceProvider.GetRequiredService<IIrisDbManager>(),
-                _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null)
-            };
+                return ResolveProvider<ISqlServerDbManager>(identifier);
+            }
+
+            if (provider == FactoryEnumType.Sqlite)
+            {
+                return ResolveProvider<ISQLiteDbManager>(identifier);
+            }
+
+            if (provider == FactoryEnumType.MySQL)
+            {
+                return ResolveProvider<IMySqlDbManager>(identifier);
+            }
+
+            if (provider == FactoryEnumType.MariaDb)
+            {
+                return ResolveProvider<IMariaDbManager>(identifier);
+            }
+
+            if (provider == FactoryEnumType.Oracle)
+            {
+                return ResolveProvider<IOracleDbManager>(identifier);
+            }
+
+            if (provider == FactoryEnumType.Iris)
+            {
+                return ResolveProvider<IIrisDbManager>(identifier);
+            }
+
+            throw new ArgumentOutOfRangeException(nameof(provider), provider, null);
         }
 
-        public DbParameter GetParameter(FactoryEnumType provider, string parameterName, object value)
+        public IDbManager ResolveProvider<T>(string identifier) where T : IDbManager
+        {
+            var managers = ServiceProvider.GetRequiredService<IEnumerable<T>>();
+
+            var manager = managers.First(x => x.Identifier == identifier);
+
+            return manager;
+        }
+
+        public DbParameter GetParameter(FactoryEnumType provider, string parameterName, object? value)
         {
             return provider switch
             {

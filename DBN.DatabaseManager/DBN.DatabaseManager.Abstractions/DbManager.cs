@@ -81,11 +81,36 @@ namespace DBN.DatabaseManager.Abstractions
                 }
 
                 _connection.ConnectionString = _connectionString;
+
                 await _connection.OpenAsync();
+
+                return _connection;
             }
             else if (_connection.State != ConnectionState.Open)
             {
+                try { await _connection.CloseAsync(); } catch { }
+                try { await _connection.DisposeAsync(); } catch { }
+                _connection = null;
+
+                try
+                {
+                    _connection = _factory.CreateConnection();
+
+                    if (_connection == null)
+                    {
+                        throw new DatabaseManagerException($"Failed to create a connection using connection string '{_connectionString}'.");
+                    }
+                }
+                catch (Exception exc)
+                {
+                    throw new DatabaseManagerException("Failed to create connection.", exc);
+                }
+
+                _connection.ConnectionString = _connectionString;
+
                 await _connection.OpenAsync();
+
+                return _connection;
             }
 
             return _connection;

@@ -24,33 +24,31 @@ namespace DBN.DatabaseManager.Tests
         {
             var sql = _fixture.GetSqlProvider(provider, "*");
 
-            var _database = _fixture.GetProvider(provider);
-
             IDbManager? dbManager = null;
 
             if (provider == FactoryEnumType.Oracle)
             {
-                dbManager = _database.ResolveDbManager<IOracleDbManager>(Identifier);
+                dbManager = _fixture.ResolveProvider<IOracleDbManager>(Identifier);
             }
             else if (provider == FactoryEnumType.Sqlite)
             {
-                dbManager = _database.ResolveDbManager<ISQLiteDbManager>(Identifier);
+                dbManager = _fixture.ResolveProvider<ISQLiteDbManager>(Identifier);
             }
             else if (provider == FactoryEnumType.Iris)
             {
-                dbManager = _database.ResolveDbManager<IIrisDbManager>(Identifier);
+                dbManager = _fixture.ResolveProvider<IIrisDbManager>(Identifier);
             }
             else if (provider == FactoryEnumType.SqlServer)
             {
-                dbManager = _database.ResolveDbManager<ISqlServerDbManager>(Identifier);
+                dbManager = _fixture.ResolveProvider<ISqlServerDbManager>(Identifier);
             }
             else if (provider == FactoryEnumType.MySQL)
             {
-                dbManager = _database.ResolveDbManager<IMySqlDbManager>(Identifier);
+                dbManager = _fixture.ResolveProvider<IMySqlDbManager>(Identifier);
             }
             else 
             {
-                dbManager = _database.ResolveDbManager<IMariaDbManager>(Identifier);
+                dbManager = _fixture.ResolveProvider<IMariaDbManager>(Identifier);
             }
 
             Assert.NotNull(dbManager);
