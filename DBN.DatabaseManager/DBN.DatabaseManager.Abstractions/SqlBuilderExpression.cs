@@ -1,4 +1,5 @@
 ﻿using System.ComponentModel.DataAnnotations.Schema;
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 
@@ -114,20 +115,26 @@ namespace DBN.DatabaseManager.Abstractions
 
         private static string VisitMethodCall(MethodCallExpression mc)
         {
-            if (mc.Method.Name == "Contains" && mc.Object != null)
-            {
-                string col = VisitExpression(mc.Object);
-                string val = VisitExpression(mc.Arguments[0]);
-                return $"({col} LIKE '%' + {val} + '%')";
-            }
-            throw new NotSupportedException($"Method {mc.Method.Name} is not supported");
+            throw new NotSupportedException(
+                $"Method '{mc.Method.Name}' is not supported in the SQL builder. Use only simple binary comparisons and literal values.");
         }
 
         private static string FormatConstant(object? value)
         {
             if (value == null) return "NULL";
-            if (value is string or DateTime) return $"'{value}'";
+
+            if (value is string s)
+            {
+                return $"'{s.Replace("\'", "''")}'";
+            }
+
+            if (value is DateTime dt)
+            {
+                return $"'{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'";
+            }
+
             if (value is bool b) return b ? "1" : "0";
+
             return value.ToString()!;
         }
     }

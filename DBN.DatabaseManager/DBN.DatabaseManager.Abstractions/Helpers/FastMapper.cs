@@ -149,15 +149,14 @@ namespace DBN.DatabaseManager.Abstractions.Helpers
                 }
                 else
                 {
-                    // If column not found, check if we should skip
                     bool ignoreForProp = prop.GetCustomAttribute<IgnoreIfMissingAttribute>() != null;
+                    bool isOptional = Nullable.GetUnderlyingType(prop.PropertyType) != null || !prop.PropertyType.IsValueType || prop.PropertyType == typeof(string);
 
-                    if (ignoreMissingColumns || ignoreForProp)
+                    if (ignoreMissingColumns || ignoreForProp || isOptional)
                     {
-                        continue; // silently skip missing column
+                        continue; // tolerate optional or explicitly ignored columns
                     }
 
-                    // Otherwise, this is considered an error
                     throw new DatabaseManagerException($"Column '{targetColumn}' not found for property '{prop.Name}' in type '{type.Name}'.");
                 }
             }

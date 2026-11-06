@@ -14,14 +14,17 @@ A lightweight, production‑ready, async‑first database management library for
 
 # ✨ Supported Providers
 
-| Database          | Interface           |
-| ----------------- | ------------------- |
-| Oracle            | IOracleDbManager    |
-| SQL Server        | ISqlServerDbManager |
-| InterSystems IRIS | IIrisDbManager      |
-| SQLite            | ISQLiteDbManager    |
-| MySQL             | IMySqlDbManager     |
-| MariaDB           | IMariaDbManager     |
+This library ships as separate provider packages, with the shared abstraction layer in a core package.
+
+| Database          | Package Name                          | Interface           |
+| ----------------- | ------------------------------------ | ------------------- |
+| Oracle            | DBN.DatabaseManager.Oracle            | IOracleDbManager    |
+| SQL Server        | DBN.DatabaseManager.SqlServer         | ISqlServerDbManager |
+| InterSystems IRIS | DBN.DatabaseManager.InterSystemsIris | IIrisDbManager      |
+| SQLite            | DBN.DatabaseManager.SQLite            | ISQLiteDbManager    |
+| MySQL             | DBN.DatabaseManager.MySQL              | IMySqlDbManager     |
+| MariaDB           | DBN.DatabaseManager.MariaDB           | IMariaDbManager     |
+| Shared API        | DBN.DatabaseManager.Abstractions      | IDbManager          |
 
 ---
 
@@ -34,9 +37,26 @@ Daniel Nunes
 
 # 📦 Installation
 
+This project targets .NET 8 and is packaged as a shared abstraction package plus one provider package per database.
+
+Install the base abstraction package and the database provider you need:
+
+```bash
+dotnet add package DBN.DatabaseManager.Abstractions
+dotnet add package DBN.DatabaseManager.SqlServer
 ```
-dotnet add package DBN.DatabaseManager
+
+Examples for other providers:
+
+```bash
+dotnet add package DBN.DatabaseManager.Oracle
+dotnet add package DBN.DatabaseManager.SQLite
+dotnet add package DBN.DatabaseManager.MySQL
+dotnet add package DBN.DatabaseManager.MariaDB
+dotnet add package DBN.DatabaseManager.InterSystemsIris
 ```
+
+> Use only the abstraction package if you are building your own provider implementation. Otherwise, install the matching provider package for your database.
 
 ---
 
@@ -108,6 +128,26 @@ app.MapGet("/example2", async (IOracleDbManager dm) =>
 
 app.Run();
 ```
+
+## Multiple connections / named instances
+
+The library supports registering multiple named managers and retrieving them by identifier through the shared service provider.
+
+```csharp
+using DBN.DatabaseManager.Abstractions;
+using DBN.DatabaseManager.SqlServer;
+
+builder.Services.AddScoped<ISqlServerDbManager>(sp =>
+    new SqlServerDbManager(primaryConnectionString, sp, "primary"));
+
+builder.Services.AddScoped<ISqlServerDbManager>(sp =>
+    new SqlServerDbManager(secondaryConnectionString, sp, "secondary"));
+
+var db = new SqlServerDbManager(primaryConnectionString, builder.Services.BuildServiceProvider(), "primary");
+var secondary = db.ResolveDbManager<ISqlServerDbManager>("secondary");
+```
+
+This is useful when you want to hold several database connections simultaneously without sharing state across instances.
 
 ---
 

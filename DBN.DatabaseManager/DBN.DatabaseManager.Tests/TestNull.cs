@@ -46,9 +46,13 @@ namespace DBN.DatabaseManager.Tests
 
             var _database = _fixture.GetProvider(provider);
 
-            var value = await _database.ExecuteNonQueryAsync(sql,
-                _fixture.GetParameter(provider, "@StringValue", null),
-                _fixture.GetParameter(provider, "@SplitValue", DBNull.Value));
+            var stringValue = _fixture.GetParameter(provider, "@StringValue", null);
+            var splitValue = _fixture.GetParameter(provider, "@SplitValue", DBNull.Value);
+
+            var value = await _database.ExecuteNonQueryAsync(sql, stringValue, splitValue);
+
+            Assert.Null(stringValue.Value);
+            Assert.Equal(DBNull.Value, splitValue.Value);
 
             await _database.DisposeAsync();
 

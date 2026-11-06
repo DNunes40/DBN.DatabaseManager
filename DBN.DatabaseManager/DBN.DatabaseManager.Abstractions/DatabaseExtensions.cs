@@ -839,13 +839,12 @@ namespace DBN.DatabaseManager.Abstractions
                 return default;
             }
 
-            if (value is string)  // string-based (robust)
+            if (value is string)
             {
-                return ConvertValue<TResult>(value, format);       
+                return ConvertValue<TResult>(value, format);
             }
 
-            // type-based (fast)
-            return ConvertValueStrict<TResult>(value);      
+            return ConvertValueStrict<TResult>(value);
         }
 
         // STRING-based
@@ -857,7 +856,6 @@ namespace DBN.DatabaseManager.Abstractions
             }
 
             Type targetType = typeof(TResult);
-
             Type? underlyingType = Nullable.GetUnderlyingType(targetType);
 
             if (underlyingType != null)
@@ -874,43 +872,46 @@ namespace DBN.DatabaseManager.Abstractions
 
             try
             {
-                // STRING
                 if (targetType == typeof(string))
                 {
                     return (TResult)(object)strValue;
                 }
 
-                // INT
                 if (targetType == typeof(int))
                 {
-                    return int.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var i) ? (TResult)(object)i : default;
+                    return int.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var i)
+                        ? (TResult)(object)i
+                        : throw new InvalidCastException($"Could not convert '{strValue}' to Int32.");
                 }
 
-                // LONG
                 if (targetType == typeof(long))
                 {
-                    return long.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var l) ? (TResult)(object)l : default;
+                    return long.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var l)
+                        ? (TResult)(object)l
+                        : throw new InvalidCastException($"Could not convert '{strValue}' to Int64.");
                 }
 
-                // DOUBLE
                 if (targetType == typeof(double))
                 {
-                    return double.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var d) ? (TResult)(object)d : default;
+                    return double.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var d)
+                        ? (TResult)(object)d
+                        : throw new InvalidCastException($"Could not convert '{strValue}' to Double.");
                 }
 
-                // FLOAT
                 if (targetType == typeof(float))
                 {
-                    return float.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var f) ? (TResult)(object)f : default;
+                    return float.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var f)
+                        ? (TResult)(object)f
+                        : throw new InvalidCastException($"Could not convert '{strValue}' to Single.");
                 }
 
-                // DECIMAL
                 if (targetType == typeof(decimal))
                 {
-                    return decimal.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var dec) ? (TResult)(object)dec : default;
+                    return decimal.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var dec)
+                        ? (TResult)(object)dec
+                        : throw new InvalidCastException($"Could not convert '{strValue}' to Decimal.");
                 }
 
-                // BOOL
                 if (targetType == typeof(bool))
                 {
                     if (TrueValues.Contains(strValue))
@@ -923,21 +924,23 @@ namespace DBN.DatabaseManager.Abstractions
                         return (TResult)(object)false;
                     }
 
-                    return default;
+                    throw new InvalidCastException($"Could not convert '{strValue}' to Boolean.");
                 }
 
-                // GUID
                 if (targetType == typeof(Guid))
                 {
-                    return Guid.TryParse(strValue, out var guid) ? (TResult)(object)guid : default;
+                    return Guid.TryParse(strValue, out var guid)
+                        ? (TResult)(object)guid
+                        : throw new InvalidCastException($"Could not convert '{strValue}' to Guid.");
                 }
 
-                // DATETIME
                 if (targetType == typeof(DateTime))
                 {
                     if (string.IsNullOrWhiteSpace(format))
                     {
-                        return DateTime.TryParse(strValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt) ? (TResult)(object)dt : default;
+                        return DateTime.TryParse(strValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)
+                            ? (TResult)(object)dt
+                            : throw new InvalidCastException($"Could not convert '{strValue}' to DateTime.");
                     }
 
                     if (DateTime.TryParseExact(strValue, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtExact))
@@ -945,21 +948,21 @@ namespace DBN.DatabaseManager.Abstractions
                         return (TResult)(object)dtExact;
                     }
 
-                    return default;
+                    throw new InvalidCastException($"Could not convert '{strValue}' to DateTime using format '{format}'.");
                 }
 
-                // ENUM
                 if (targetType.IsEnum)
                 {
-                    return Enum.TryParse(targetType, strValue, true, out var enumVal) ? (TResult)enumVal : default;
+                    return Enum.TryParse(targetType, strValue, true, out var enumVal)
+                        ? (TResult)enumVal
+                        : throw new InvalidCastException($"Could not convert '{strValue}' to enum {targetType.Name}.");
                 }
 
-                // FALLBACK
                 return (TResult)Convert.ChangeType(value, targetType, CultureInfo.InvariantCulture);
             }
-            catch
+            catch (Exception ex) when (ex is not InvalidCastException && ex is not FormatException)
             {
-                return default;
+                throw new InvalidCastException($"Unable to convert value '{value}' to {typeof(TResult).Name}.", ex);
             }
         }
 
@@ -981,45 +984,41 @@ namespace DBN.DatabaseManager.Abstractions
 
             try
             {
-                // Direct match (FAST PATH)
                 if (value.GetType() == targetType)
                 {
                     return (TResult)value;
                 }
 
-                // STRING
                 if (targetType == typeof(string))
                 {
                     return (TResult)(object)value.ToString()!;
                 }
 
-                // NUMERIC (no string conversion)
                 if (targetType == typeof(int))
                 {
-                    return (TResult)(object)Convert.ToInt32(value);
+                    return (TResult)(object)Convert.ToInt32(value, CultureInfo.InvariantCulture);
                 }
 
                 if (targetType == typeof(long))
                 {
-                    return (TResult)(object)Convert.ToInt64(value);
+                    return (TResult)(object)Convert.ToInt64(value, CultureInfo.InvariantCulture);
                 }
 
                 if (targetType == typeof(double))
                 {
-                    return (TResult)(object)Convert.ToDouble(value);
+                    return (TResult)(object)Convert.ToDouble(value, CultureInfo.InvariantCulture);
                 }
 
                 if (targetType == typeof(float))
                 {
-                    return (TResult)(object)Convert.ToSingle(value);
+                    return (TResult)(object)Convert.ToSingle(value, CultureInfo.InvariantCulture);
                 }
 
                 if (targetType == typeof(decimal))
                 {
-                    return (TResult)(object)Convert.ToDecimal(value);
+                    return (TResult)(object)Convert.ToDecimal(value, CultureInfo.InvariantCulture);
                 }
 
-                // BOOL
                 if (targetType == typeof(bool))
                 {
                     if (value is bool b)
@@ -1029,13 +1028,12 @@ namespace DBN.DatabaseManager.Abstractions
 
                     if (value is IConvertible)
                     {
-                        return (TResult)(object)(Convert.ToDecimal(value) != 0);
+                        return (TResult)(object)(Convert.ToDecimal(value, CultureInfo.InvariantCulture) != 0);
                     }
 
-                    return default;
+                    throw new InvalidCastException($"Could not convert '{value}' to Boolean.");
                 }
 
-                // GUID (your DB = string → handled safely)
                 if (targetType == typeof(Guid))
                 {
                     if (value is Guid g)
@@ -1043,10 +1041,9 @@ namespace DBN.DatabaseManager.Abstractions
                         return (TResult)(object)g;
                     }
 
-                    return default;
+                    throw new InvalidCastException($"Could not convert '{value}' to Guid.");
                 }
 
-                // DATETIME
                 if (targetType == typeof(DateTime))
                 {
                     if (value is DateTime dt)
@@ -1054,21 +1051,19 @@ namespace DBN.DatabaseManager.Abstractions
                         return (TResult)(object)dt;
                     }
 
-                    return default;
+                    throw new InvalidCastException($"Could not convert '{value}' to DateTime.");
                 }
 
-                // ENUM
                 if (targetType.IsEnum)
                 {
                     return (TResult)Enum.ToObject(targetType, value);
                 }
 
-                // FALLBACK
                 return (TResult)Convert.ChangeType(value, targetType, CultureInfo.InvariantCulture);
             }
-            catch
+            catch (Exception ex) when (ex is not InvalidCastException && ex is not FormatException)
             {
-                return default;
+                throw new InvalidCastException($"Unable to convert value '{value}' to {typeof(TResult).Name}.", ex);
             }
         }
 

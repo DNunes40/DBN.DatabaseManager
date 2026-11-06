@@ -1,4 +1,5 @@
 ﻿using System.Data.Common;
+using System.Reflection;
 
 namespace DBN.DatabaseManager.Abstractions.Helpers
 {
@@ -16,12 +17,7 @@ namespace DBN.DatabaseManager.Abstractions.Helpers
             {
                 foreach (var parameter in parameters)
                 {
-                    if (parameter.Value is null)
-                    {
-                        parameter.Value = DBNull.Value;
-                    }
-
-                    command.Parameters.Add(parameter);
+                    command.Parameters.Add(CloneParameter(factory, parameter));
                 }
             }
 
@@ -31,6 +27,49 @@ namespace DBN.DatabaseManager.Abstractions.Helpers
             }
 
             return command;
+        }
+
+        private static DbParameter CloneParameter(DbProviderFactory factory, DbParameter source)
+        {
+            DbParameter copy = factory.CreateParameter() ?? (DbParameter?)Activator.CreateInstance(source.GetType()) ?? throw new DatabaseManagerException("Failed to create command parameter.");
+
+            foreach (var property in source.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
+            {
+                if (!property.CanRead || !property.CanWrite)
+                {
+                    continue;
+                }
+
+                var propertyName = property.Name;
+                var targetProperty = copy.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public);
+
+                if (targetProperty == null || !targetProperty.CanWrite)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (propertyName == nameof(DbParameter.Value))
+                    {
+                        targetProperty.SetValue(copy, source.Value ?? DBNull.Value);
+                        continue;
+                    }
+
+                    var sourceValue = property.GetValue(source);
+                    if (sourceValue != null || targetProperty.PropertyType.IsValueType)
+                    {
+                        targetProperty.SetValue(copy, sourceValue);
+                    }
+                }
+                catch
+                {
+                    // Some provider-specific parameters expose properties that are not assignable across copies.
+                    // Skip the unsupported ones rather than mutating the original parameter object.
+                }
+            }
+
+            return copy;
         }
     }
 }
