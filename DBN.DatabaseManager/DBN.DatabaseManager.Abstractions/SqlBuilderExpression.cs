@@ -1,85 +1,83 @@
 ﻿using System.ComponentModel.DataAnnotations.Schema;
-using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 
 namespace DBN.DatabaseManager.Abstractions
 {
-    internal class SqlBuilderExpression
+    /// <summary>
+    /// Translates a filter expression into a parameterized SELECT. Values are never written into the SQL text.
+    /// </summary>
+    internal sealed class SqlBuilderExpression
     {
-        public static string ExecuteWhere<T>(Expression<Func<T, bool>> expr)
+        private readonly string _parameterPrefix;
+        private readonly bool _guidsAreText;
+
+        /// <summary>The values of the parameters p0, p1, ... in the generated SQL.</summary>
+        public List<object?> Values { get; } = [];
+
+        public string Sql { get; }
+
+        private SqlBuilderExpression(string table, Expression filter, string parameterPrefix, bool guidsAreText)
         {
-            // Get table name from type T
-            string tableName = typeof(T).Name.ToUpper(); // optional: adjust casing
-
-            // Support [Table("PATIENT")]
-            var tableAttr = typeof(T).GetCustomAttribute<TableAttribute>();
-            if (tableAttr != null)
-                tableName = tableAttr.Name;
-
-            // Build WHERE clause
-            string whereClause = BuildWhere(expr);
-
-            // Return full SQL
-            return $"SELECT * FROM {tableName} WHERE {whereClause}";
+            _guidsAreText = guidsAreText;
+            _parameterPrefix = parameterPrefix;
+            Sql = $"SELECT * FROM {table} WHERE {VisitPredicate(filter)}";
         }
 
-        public static string ExecuteWhereJoin<T1, T2>(Expression<Func<T1, bool>> expr1, Expression<Func<T2, bool>> expr2)
+        public static SqlBuilderExpression Build<T>(Expression<Func<T, bool>> expr, string parameterPrefix, bool guidsAreText)
         {
-            string table1 = GetTableName(typeof(T1));
-            string table2 = GetTableName(typeof(T2));
-
-            // Optionally infer join
-            string joinClause = InferJoin<T1, T2>(table1, table2);
-
-            string where1 = BuildWhere(expr1);
-            string where2 = BuildWhere(expr2);
-
-            return $"SELECT * FROM {table1} INNER JOIN {table2} ON {joinClause} WHERE {where1} AND {where2}";
+            return new SqlBuilderExpression(GetTableName(typeof(T)), expr.Body, parameterPrefix, guidsAreText);
         }
 
-        private static string BuildWhere<T>(Expression<Func<T, bool>> expr)
+        private static string GetTableName(Type type)
         {
-            return VisitExpression(expr.Body);
-        }
+            var attribute = type.GetCustomAttribute<TableAttribute>();
 
-        private static string GetTableName(Type t)
-        {
-            var attr = t.GetCustomAttribute<TableAttribute>();
-            return attr?.Name ?? t.Name.ToUpper();
-        }
-
-        // Try to infer join based on naming conventions or [ForeignKey] attributes
-        private static string InferJoin<T1, T2>(string table1, string table2)
-        {
-            // e.g., if PatientModel has GpPracticeId and GpPractice has GpPracticeId
-            var fk = typeof(T1).GetProperties()
-                .FirstOrDefault(p => p.Name.Equals($"{typeof(T2).Name}Id", StringComparison.OrdinalIgnoreCase));
-
-            if (fk != null)
-                return $"{table1}.{fk.Name.ToUpper()} = {table2}.{fk.Name.ToUpper()}";
-
-            // fallback: manual join
-            return "1=1"; // (acts as dummy join if no relationship found)
-        }
-
-        private static string VisitExpression(Expression expr)
-        {
-            return expr switch
+            if (attribute == null)
             {
-                BinaryExpression b => VisitBinary(b),
-                MemberExpression m => VisitMember(m),
-                ConstantExpression c => VisitConstant(c),
-                MethodCallExpression mc => VisitMethodCall(mc),
-                UnaryExpression u when u.NodeType == ExpressionType.Convert => VisitExpression(u.Operand),
-                _ => throw new NotSupportedException($"Expression type {expr.NodeType} not supported"),
-            };
+                return type.Name.ToUpperInvariant();
+            }
+
+            return string.IsNullOrEmpty(attribute.Schema) ? attribute.Name : $"{attribute.Schema}.{attribute.Name}";
         }
 
-        private static string VisitBinary(BinaryExpression b)
+        /// <summary>Visits an expression that is used as a condition.</summary>
+        private string VisitPredicate(Expression expr)
         {
-            string left = VisitExpression(b.Left);
-            string right = VisitExpression(b.Right);
+            expr = StripConvert(expr);
+
+            if (!ReferencesRow(expr))
+            {
+                return Evaluate(expr) is true ? "1=1" : "1=0";
+            }
+
+            switch (expr)
+            {
+                case BinaryExpression { NodeType: ExpressionType.AndAlso } and:
+                    return $"({VisitPredicate(and.Left)} AND {VisitPredicate(and.Right)})";
+
+                case BinaryExpression { NodeType: ExpressionType.OrElse } or:
+                    return $"({VisitPredicate(or.Left)} OR {VisitPredicate(or.Right)})";
+
+                case BinaryExpression comparison:
+                    return VisitComparison(comparison);
+
+                case UnaryExpression { NodeType: ExpressionType.Not } not:
+                    return $"(NOT {VisitPredicate(not.Operand)})";
+
+                case MemberExpression { Member.Name: nameof(Nullable<int>.HasValue), Expression: { } inner } when Nullable.GetUnderlyingType(inner.Type) != null:
+                    return $"({VisitColumn(inner)} IS NOT NULL)";
+
+                case MemberExpression member:
+                    return $"({VisitColumn(member)} = 1)";
+
+                default:
+                    throw Unsupported(expr);
+            }
+        }
+
+        private string VisitComparison(BinaryExpression b)
+        {
             string op = b.NodeType switch
             {
                 ExpressionType.Equal => "=",
@@ -88,54 +86,136 @@ namespace DBN.DatabaseManager.Abstractions
                 ExpressionType.GreaterThanOrEqual => ">=",
                 ExpressionType.LessThan => "<",
                 ExpressionType.LessThanOrEqual => "<=",
-                ExpressionType.AndAlso => "AND",
-                ExpressionType.OrElse => "OR",
                 _ => throw new NotSupportedException($"Binary operator {b.NodeType} not supported")
             };
-            return $"({left} {op} {right})";
-        }
 
-        private static string VisitMember(MemberExpression m)
-        {
-            if (m.Expression is ParameterExpression)
+            string? left = VisitOperand(b.Left);
+            string? right = VisitOperand(b.Right);
+
+            // SQL never matches "= NULL"
+            if (op is "=" or "<>" && (left == null || right == null))
             {
-                var attr = m.Member.GetCustomAttribute<MapsToAttribute>();
-                return attr?.ColumnName ?? m.Member.Name.ToUpper(); // map to DB column convention
+                return $"({left ?? right} IS {(op == "=" ? "" : "NOT ")}NULL)";
             }
 
-            // Support captured constants (closures)
-            object? value = Expression.Lambda(m).Compile().DynamicInvoke();
-            return FormatConstant(value);
+            return $"({left ?? "NULL"} {op} {right ?? "NULL"})";
         }
 
-        private static string VisitConstant(ConstantExpression c)
+        /// <summary>Returns the SQL for one side of a comparison, or null when that side is a null value.</summary>
+        private string? VisitOperand(Expression expr)
         {
-            return FormatConstant(c.Value);
-        }
-
-        private static string VisitMethodCall(MethodCallExpression mc)
-        {
-            throw new NotSupportedException(
-                $"Method '{mc.Method.Name}' is not supported in the SQL builder. Use only simple binary comparisons and literal values.");
-        }
-
-        private static string FormatConstant(object? value)
-        {
-            if (value == null) return "NULL";
-
-            if (value is string s)
+            if (ReferencesRow(expr))
             {
-                return $"'{s.Replace("\'", "''")}'";
+                return VisitColumn(expr);
             }
 
-            if (value is DateTime dt)
+            var value = Evaluate(expr);
+
+            if (value == null || value is DBNull)
             {
-                return $"'{dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}'";
+                return null;
             }
 
-            if (value is bool b) return b ? "1" : "0";
+            if (value is bool flag)
+            {
+                return flag ? "1" : "0";
+            }
 
-            return value.ToString()!;
+            Values.Add(value);
+
+            // SQLite compares text case-sensitively, and GUIDs are stored in either case depending on who wrote them.
+            var collation = _guidsAreText && value is Guid ? " COLLATE NOCASE" : "";
+
+            return $"{_parameterPrefix}p{Values.Count - 1}{collation}";
+        }
+
+        private static string VisitColumn(Expression expr)
+        {
+            expr = StripConvert(expr);
+
+            if (expr is not MemberExpression { Expression: { } owner } member)
+            {
+                throw Unsupported(expr);
+            }
+
+            if (StripConvert(owner) is ParameterExpression)
+            {
+                return member.Member.GetCustomAttribute<MapsToAttribute>()?.ColumnName ?? member.Member.Name.ToUpperInvariant();
+            }
+
+            // row.NullableColumn.Value
+            if (member.Member.Name == nameof(Nullable<int>.Value) && Nullable.GetUnderlyingType(owner.Type) != null)
+            {
+                return VisitColumn(owner);
+            }
+
+            throw new NotSupportedException($"Member '{member.Member.Name}' is not supported in the SQL builder. Use the columns of the model directly.");
+        }
+
+        private static Expression StripConvert(Expression expr)
+        {
+            while (expr is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
+            {
+                expr = convert.Operand;
+            }
+
+            return expr;
+        }
+
+        private static NotSupportedException Unsupported(Expression expr)
+        {
+            return new NotSupportedException(expr is MethodCallExpression call
+                ? $"Method '{call.Method.Name}' is not supported in the SQL builder. Use only simple binary comparisons and literal values."
+                : $"Expression type {expr.NodeType} not supported");
+        }
+
+        /// <summary>Computes a value that does not depend on the row, such as a constant or a captured variable.</summary>
+        private static object? Evaluate(Expression expr)
+        {
+            switch (expr)
+            {
+                case ConstantExpression constant:
+                    return constant.Value;
+
+                // Captured variables are fields of a closure object. Reading them directly avoids compiling a lambda.
+                case MemberExpression { Member: FieldInfo field } member:
+                    return field.GetValue(member.Expression == null ? null : Evaluate(member.Expression));
+
+                case UnaryExpression { NodeType: ExpressionType.Convert, Method: null } convert when IsSameValue(convert.Operand.Type, convert.Type):
+                    return Evaluate(convert.Operand);
+
+                default:
+                    return Expression.Lambda<Func<object?>>(Expression.Convert(expr, typeof(object))).Compile(preferInterpretation: true)();
+            }
+        }
+
+        // Boxing, T to T?, and enum to its integer type leave the value as it is.
+        private static bool IsSameValue(Type from, Type to)
+        {
+            from = Nullable.GetUnderlyingType(from) ?? from;
+            to = Nullable.GetUnderlyingType(to) ?? to;
+
+            return from == to || to == typeof(object) || (from.IsEnum && Enum.GetUnderlyingType(from) == to);
+        }
+
+        private static bool ReferencesRow(Expression expr)
+        {
+            var finder = new RowReferenceFinder();
+            finder.Visit(expr);
+            return finder.Found;
+        }
+
+        private sealed class RowReferenceFinder : ExpressionVisitor
+        {
+            public bool Found { get; private set; }
+
+            public override Expression? Visit(Expression? node) => Found ? node : base.Visit(node);
+
+            protected override Expression VisitParameter(ParameterExpression node)
+            {
+                Found = true;
+                return node;
+            }
         }
     }
 }

@@ -19,6 +19,11 @@ namespace DBN.DatabaseManager.InterSystemsIris
             return new IRISConnection();
         }
 
+        public override DbParameter CreateParameter()
+        {
+            return new IRISParameter();
+        }
+
         public override DbDataAdapter CreateDataAdapter()
         {
             return new IRISDataAdapter();

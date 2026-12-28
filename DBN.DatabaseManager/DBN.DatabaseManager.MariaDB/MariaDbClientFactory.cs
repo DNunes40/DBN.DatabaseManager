@@ -19,6 +19,16 @@ namespace DBN.DatabaseManager.MariaDB
             return new MySqlCommand();
         }
 
+        public override DbParameter CreateParameter()
+        {
+            return new MySqlParameter();
+        }
+
+        public override DbConnectionStringBuilder CreateConnectionStringBuilder()
+        {
+            return new MySqlConnectionStringBuilder();
+        }
+
         public override DbDataAdapter CreateDataAdapter()
         {
             return new MySqlDataAdapter();

@@ -1,225 +1,214 @@
 ﻿using System.Collections;
 using System.Collections.Concurrent;
-using System.Data;
+using System.Data.Common;
 using System.Linq.Expressions;
 using System.Reflection;
 
 namespace DBN.DatabaseManager.Abstractions.Helpers
 {
+    /// <summary>
+    /// Maps reader rows to objects. Reflection and expression compilation happen once per type;
+    /// each query then only has to match its columns to the cached properties.
+    /// </summary>
     internal static class FastMapper
     {
-        private static readonly ConcurrentDictionary<string, PropertySetter[]> _typeCache = new();
+        private static readonly ConcurrentDictionary<Type, TypeMap> _typeCache = new();
 
-        public static object? MapReader(IDataReader reader, Type type)
+        public static async Task<object?> MapReaderAsync(DbDataReader reader, Type type)
         {
-            // List object
-            if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))
+            if (!TryGetListElement(type, out var elementType))
             {
-                var elementType = type.GetGenericArguments()[0];
-                var list = (IList?)Activator.CreateInstance(type) ?? throw new DatabaseManagerException($"Could not create instance of {type}");
+                return await reader.NextRowAsync().ConfigureAwait(false) ? new RowMapper(reader, type).Map() : null;
+            }
 
-                var setters = GetSetters(elementType, reader);
+            var list = (IList)Activator.CreateInstance(type)!;
+            var mapper = new RowMapper(reader, elementType);
 
-                while (reader.Read())
+            while (await reader.NextRowAsync().ConfigureAwait(false))
+            {
+                list.Add(mapper.Map());
+            }
+
+            return list;
+        }
+
+        public static object? MapReader(DbDataReader reader, Type type)
+        {
+            if (!TryGetListElement(type, out var elementType))
+            {
+                return reader.Read() ? new RowMapper(reader, type).Map() : null;
+            }
+
+            var list = (IList)Activator.CreateInstance(type)!;
+            var mapper = new RowMapper(reader, elementType);
+
+            while (reader.Read())
+            {
+                list.Add(mapper.Map());
+            }
+
+            return list;
+        }
+
+        private static bool TryGetListElement(Type type, out Type elementType)
+        {
+            var isList = type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
+            elementType = isList ? type.GetGenericArguments()[0] : type;
+            return isList;
+        }
+
+        /// <summary>Maps the rows of one result set.</summary>
+        private sealed class RowMapper
+        {
+            private readonly DbDataReader _reader;
+            private readonly Type _type;
+            private readonly TypeMap? _map;
+            private readonly (int Ordinal, PropertyMap Property)[] _columns = [];
+
+            public RowMapper(DbDataReader reader, Type type)
+            {
+                _reader = reader;
+                _type = type;
+
+                if (!ValueConverter.IsSimpleType(type))
                 {
-                    var obj = Activator.CreateInstance(elementType);
+                    _map = _typeCache.GetOrAdd(type, static t => new TypeMap(t));
+                    _columns = MatchColumns(reader, _map);
+                }
+            }
 
-                    foreach (var setter in setters)
+            public object? Map()
+            {
+                if (_map == null)
+                {
+                    var value = ValueConverter.ChangeType(_reader.GetValue(0), Nullable.GetUnderlyingType(_type) ?? _type);
+
+                    // A null cannot be stored in a List<int>, so use the type's default there.
+                    return value ?? (_type.IsValueType ? Activator.CreateInstance(_type) : null);
+                }
+
+                var instance = _map.Create();
+
+                foreach (var (ordinal, property) in _columns)
+                {
+                    object? value;
+
+                    try
                     {
-                        if (setter.ColumnIndex >= reader.FieldCount)
-                        {
-                            throw new DatabaseManagerException($"Column index {setter.ColumnIndex} out of range for reader with {reader.FieldCount} columns.");
-                        }
-
-                        object rawValue = reader[setter.ColumnIndex];
-                        object? converted = ConvertValue(rawValue, setter.PropertyType, setter.PropertyInfo);
-
-                        if (converted != null && setter?.Setter != null && obj != null)
-                        {
-                            setter.Setter(obj, converted);
-                        }
+                        value = ValueConverter.ChangeType(_reader.GetValue(ordinal), property.ValueType, property.Format);
+                    }
+                    catch (Exception exc) when (exc is InvalidCastException or FormatException)
+                    {
+                        throw new DatabaseManagerException($"Column '{property.ColumnName}' could not be mapped to '{_type.Name}.{property.Name}': {exc.Message}", exc);
                     }
 
-                    list.Add(obj);
-                }
-
-                return list;
-            }
-
-            // Single object
-            if (reader.Read())
-            {
-                var setters = GetSetters(type, reader);
-                var obj = Activator.CreateInstance(type);
-
-                foreach (var setter in setters)
-                {
-                    if (setter.ColumnIndex >= reader.FieldCount)
+                    if (value != null)
                     {
-                        throw new DatabaseManagerException($"Column index {setter.ColumnIndex} out of range for reader with {reader.FieldCount} columns.");
-                    }
-
-                    object rawValue = reader[setter.ColumnIndex];
-                    object? converted = ConvertValue(rawValue, setter.PropertyType, setter.PropertyInfo);
-
-                    if (converted != null && setter?.Setter != null && obj != null)
-                    {
-                        setter.Setter(obj, converted);
+                        property.Set(instance, value);
                     }
                 }
 
-                return obj;
+                return instance;
             }
 
-            return null;
-        }
-
-        private static string GetSchemaKey(Type type, IDataReader reader)
-        {
-            var columns = Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetName(i).ToLowerInvariant());
-            return $"{type.FullName}:{string.Join(",", columns)}";
-        }
-
-        private static PropertySetter[] GetSetters(Type type, IDataReader reader)
-        {
-            var key = GetSchemaKey(type, reader);
-
-            if (!_typeCache.TryGetValue(key, out var setters))
+            private static (int, PropertyMap)[] MatchColumns(DbDataReader reader, TypeMap map)
             {
-                setters = BuildSetters(type, reader);
-                _typeCache[key] = setters;
-            }
+                var ordinals = new Dictionary<string, int>(reader.FieldCount, StringComparer.OrdinalIgnoreCase);
 
-            return setters;
-        }
-
-        private static PropertySetter[] BuildSetters(Type type, IDataReader reader)
-        {
-            var props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                            .Where(p => p.CanWrite)
-                            .ToArray();
-
-            var setters = new List<PropertySetter>();
-
-            // Determine if the class wants to ignore missing columns
-            bool ignoreMissingColumns = type.GetCustomAttribute<IgnoreMissingColumnsAttribute>() != null;
-
-            // Create a lookup for faster matching
-            var columnNames = Enumerable.Range(0, reader.FieldCount)
-                                        .Select(i => new { Index = i, Name = reader.GetName(i) })
-                                        .ToList();
-
-            foreach (var prop in props)
-            {
-                //Skip complex or collection types (except primitive-like ones)
-                var propType = prop.PropertyType;
-                var underlyingType = Nullable.GetUnderlyingType(propType) ?? propType;
-
-                if (typeof(IEnumerable).IsAssignableFrom(underlyingType) && underlyingType != typeof(string))
+                for (int i = 0; i < reader.FieldCount; i++)
                 {
-                    // Ignore lists, arrays, collections — but NOT strings
-                    continue;
+                    ordinals.TryAdd(reader.GetName(i), i);
                 }
 
-                if (underlyingType.IsClass && underlyingType != typeof(string))
+                var columns = new List<(int, PropertyMap)>(map.Properties.Length);
+
+                foreach (var property in map.Properties)
                 {
-                    // Ignore nested object types (complex classes)
-                    continue;
-                }
-
-                // Try to get [MapsTo] or fall back to property name
-                var mapAttr = prop.GetCustomAttribute<MapsToAttribute>();
-                string targetColumn = mapAttr?.ColumnName ?? prop.Name;
-
-                // Check if the column exists (case-insensitive)
-                var col = columnNames.FirstOrDefault(c =>
-                    string.Equals(c.Name, targetColumn, StringComparison.OrdinalIgnoreCase));
-
-                if (col != null)
-                {
-                    var setterDelegate = CreateSetter(type, prop);
-
-                    setters.Add(new PropertySetter
+                    if (ordinals.TryGetValue(property.ColumnName, out var ordinal))
                     {
-                        ColumnIndex = col.Index,
-                        PropertyType = prop.PropertyType,
-                        Setter = setterDelegate,
-                        PropertyInfo = prop
-                    });
-                }
-                else
-                {
-                    bool ignoreForProp = prop.GetCustomAttribute<IgnoreIfMissingAttribute>() != null;
-                    bool isOptional = Nullable.GetUnderlyingType(prop.PropertyType) != null || !prop.PropertyType.IsValueType || prop.PropertyType == typeof(string);
-
-                    if (ignoreMissingColumns || ignoreForProp || isOptional)
-                    {
-                        continue; // tolerate optional or explicitly ignored columns
+                        columns.Add((ordinal, property));
                     }
-
-                    throw new DatabaseManagerException($"Column '{targetColumn}' not found for property '{prop.Name}' in type '{type.Name}'.");
+                    else if (property.IsRequired)
+                    {
+                        throw new DatabaseManagerException($"Column '{property.ColumnName}' not found for property '{property.Name}' in type '{map.TypeName}'.");
+                    }
                 }
-            }
 
-            return [.. setters];
+                return columns.ToArray();
+            }
         }
 
-        private static Action<object, object> CreateSetter(Type type, PropertyInfo prop)
+        private sealed class TypeMap
         {
-            var targetExp = Expression.Parameter(typeof(object), "target");
-            var valueExp = Expression.Parameter(typeof(object), "value");
+            public string TypeName { get; }
+            public Func<object> Create { get; }
+            public PropertyMap[] Properties { get; }
 
-            var convertedTarget = Expression.Convert(targetExp, type);
-            var convertedValue = Expression.Convert(
-                Expression.Convert(valueExp, Nullable.GetUnderlyingType(prop.PropertyType) ?? prop.PropertyType),
-                prop.PropertyType
-            );
+            public TypeMap(Type type)
+            {
+                if (type.IsAbstract || (!type.IsValueType && type.GetConstructor(Type.EmptyTypes) == null))
+                {
+                    throw new DatabaseManagerException($"Type '{type.Name}' cannot be mapped because it has no public parameterless constructor.");
+                }
 
-            var body = Expression.Assign(Expression.Property(convertedTarget, prop), convertedValue);
+                TypeName = type.Name;
+                Create = Expression.Lambda<Func<object>>(Expression.Convert(Expression.New(type), typeof(object))).Compile();
 
-            return Expression.Lambda<Action<object, object>>(body, targetExp, valueExp).Compile();
+                bool ignoreMissingColumns = type.GetCustomAttribute<IgnoreMissingColumnsAttribute>() != null;
+
+                Properties = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                    .Where(p => p.CanWrite && p.GetIndexParameters().Length == 0 && IsMappable(p.PropertyType))
+                    .Select(p => new PropertyMap(type, p, ignoreMissingColumns))
+                    .ToArray();
+            }
+
+            // Collections and nested objects are not columns. Strings and byte arrays are.
+            private static bool IsMappable(Type type)
+            {
+                if (type == typeof(string) || type == typeof(byte[]))
+                {
+                    return true;
+                }
+
+                return !type.IsClass && !typeof(IEnumerable).IsAssignableFrom(type);
+            }
         }
 
-        private static object? ConvertValue(object? value, Type targetType, PropertyInfo? prop = null)
+        private sealed class PropertyMap
         {
-            if (value == null || value == DBNull.Value)
+            public string Name { get; }
+            public string ColumnName { get; }
+            public Type ValueType { get; }
+            public string? Format { get; }
+            public bool IsRequired { get; }
+            public Action<object, object> Set { get; }
+
+            public PropertyMap(Type type, PropertyInfo property, bool ignoreMissingColumns)
             {
-                return null;
+                var underlyingType = Nullable.GetUnderlyingType(property.PropertyType);
+
+                Name = property.Name;
+                ColumnName = property.GetCustomAttribute<MapsToAttribute>()?.ColumnName ?? property.Name;
+                ValueType = underlyingType ?? property.PropertyType;
+                Format = property.GetCustomAttribute<DBFormatAttribute>()?.Format;
+                IsRequired = !ignoreMissingColumns
+                    && property.PropertyType.IsValueType
+                    && underlyingType == null
+                    && property.GetCustomAttribute<IgnoreIfMissingAttribute>() == null;
+                Set = CreateSetter(type, property);
             }
 
-            // Handle nullable types
-            var nonNullableType = Nullable.GetUnderlyingType(targetType) ?? targetType;
-
-            string? format = null;
-
-            if (nonNullableType == typeof(DateTime))
+            private static Action<object, object> CreateSetter(Type type, PropertyInfo property)
             {
-                format = prop?.GetCustomAttribute<DBFormatAttribute>()?.Format;
+                var target = Expression.Parameter(typeof(object), "target");
+                var value = Expression.Parameter(typeof(object), "value");
+
+                // Structs must be changed inside their box, otherwise only a copy is assigned.
+                var instance = type.IsValueType ? Expression.Unbox(target, type) : Expression.Convert(target, type);
+                var body = Expression.Assign(Expression.Property(instance, property), Expression.Convert(value, property.PropertyType));
+
+                return Expression.Lambda<Action<object, object>>(body, target, value).Compile();
             }
-
-            // Get the internal static ConvertValueAuto<T> method
-            var method = typeof(DatabaseExtensions).GetMethod(nameof(DatabaseExtensions.ConvertValueAuto), BindingFlags.NonPublic | BindingFlags.Static);
-
-            if (method == null)
-            {
-                throw new InvalidOperationException("ConvertValueAuto method not found.");
-            }
-
-            // Make it generic for the runtime type
-            var genericMethod = method.MakeGenericMethod(nonNullableType);
-
-            // Invoke with the value & format when present
-            var result = genericMethod.Invoke(null, [value, format]);
-
-            return result;
-        }
-
-        private class PropertySetter
-        {
-            public int ColumnIndex;
-            public Type PropertyType = null!;
-            public Action<object, object>? Setter;
-            public PropertyInfo PropertyInfo = null!;
         }
     }
 }

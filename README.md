@@ -37,7 +37,9 @@ Daniel Nunes
 
 # 📦 Installation
 
-This project targets .NET 8 and is packaged as a shared abstraction package plus one provider package per database.
+The library is packaged as a shared abstraction package plus one provider package per database.
+
+**.NET 10 is the minimum version.** .NET 11 is supported through the same build. Applications on .NET 8 or 9 can stay on version 1.0.2.
 
 Install the base abstraction package and the database provider you need:
 
@@ -143,11 +145,26 @@ builder.Services.AddScoped<ISqlServerDbManager>(sp =>
 builder.Services.AddScoped<ISqlServerDbManager>(sp =>
     new SqlServerDbManager(secondaryConnectionString, sp, "secondary"));
 
-var db = new SqlServerDbManager(primaryConnectionString, builder.Services.BuildServiceProvider(), "primary");
-var secondary = db.ResolveDbManager<ISqlServerDbManager>("secondary");
+// Injecting ISqlServerDbManager gives the last one registered. Use it to reach the others by name:
+app.MapGet("/example", async (ISqlServerDbManager db) =>
+{
+    var primary = db.ResolveDbManager<ISqlServerDbManager>("primary");
+    return await primary.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM USERS");
+});
 ```
 
 This is useful when you want to hold several database connections simultaneously without sharing state across instances.
+
+---
+
+# 🔐 Connection strings
+
+The library only receives a connection string; where it comes from is up to the application. Keep passwords out of `appsettings.json`:
+
+- **Development:** user secrets. `dotnet user-secrets set "ConnectionStrings:ORACLE" "..."`
+- **Production:** environment variables, for example `ConnectionStrings__ORACLE`, or your secret store.
+
+ASP.NET Core loads both without extra code. The tests in this repository work the same way: with `DOTNET_ENVIRONMENT` unset or `Development` they read user secrets, and otherwise `appsettings.{environment}.json` and environment variables. Tests of a provider without a connection string are skipped.
 
 ---
 
@@ -240,7 +257,7 @@ public string OptionalField { get; set; }
 The mapper automatically **ignores** the following properties:
 
 - complex objects
-- collections
+- collections (except `byte[]`, which maps BLOB columns)
 - unsupported or complex structures
 
 ---
@@ -278,6 +295,7 @@ List mapping:
 
 ```csharp
 var users = await reader.MapTo<List<UserModel>>();
+var names = await reader.MapTo<List<string>>(); // first column only
 ```
 
 Direct mapping:
@@ -295,12 +313,14 @@ var model = await _databaseManager.MapToAsync<UserModel>(sql, params...);
 Translate a LINQ expression directly into SQL:
 
 ```csharp
-var user = await _databaseManager.QuerySingleAsync<UserModel>(u => u.Id == "1");
+var user = await _databaseManager.QuerySingleAsync<UserModel>(u => u.Id == "1"); // null when nothing matches
 
 // OR
 
 var users = await _databaseManager.QueryAsync<UserModel>(u => u.Id > "1");
 ```
+
+Values are always sent as parameters. Supported: comparisons, `&&`, `||`, `!`, `== null`, `HasValue`, and any value that does not depend on the row. Methods on columns, such as `Contains`, are not supported.
 
 ## 🔹 Helpers
 
@@ -427,9 +447,9 @@ Console.WriteLine(isPresent);
 
 var columns = reader.GetDBColumns();
 
-foreach (var colum in membcolumnsers)
+foreach (var column in columns)
 {
-    Console.WriteLine(colum);
+    Console.WriteLine(column);
 }
 ```
 
@@ -471,6 +491,7 @@ try {
 - Rollback restores state
 - Commit persists
 - Fully tested across all providers
+- If the connection is lost during a transaction, the next command throws instead of running outside it
 
 ---
 
@@ -480,7 +501,7 @@ try {
 var next = await _databaseManager.GetNextSequenceValueAsync("SEQ_NAME");
 ```
 
-Some providers throw (SQLite, IRIS, MySQL, MariaDB).
+Works with Oracle, SQL Server and MariaDB. SQLite, IRIS and MySQL have no sequences and throw.
 
 ---
 
@@ -490,7 +511,7 @@ Some providers throw (SQLite, IRIS, MySQL, MariaDB).
 var reader = await _databaseManager.ExecuteStoredProcedureAsync("PROC_NAME", params...);
 ```
 
-This call always returns a data reader as the result.
+This call always returns a data reader as the result. Output parameters are filled in too; SQL Server does so once the reader is closed.
 
 ---
 
@@ -543,6 +564,42 @@ public class TestDbExtensionsModel
     public DateTime DateValue { get; set; }
 }
 ```
+
+---
+
+# 🆕 What changed in 2.0.0
+
+**Requires .NET 10.** Method signatures are the same, but check these when upgrading:
+
+- `QuerySingleAsync` returns `null` when nothing matches. It used to return an empty object.
+- `ExecuteScalarAsync` and `ExecuteFunctionAsync` throw when a value cannot be converted. They used to return the default value.
+- Using a manager after it is disposed throws. It used to open a connection that was never closed.
+- Transaction and mapping errors are now `DatabaseManagerException`, like all others, with the driver's exception as `InnerException`.
+- Blank strings read as numbers, dates or booleans become `null` instead of `0`, `0001-01-01` or `false`.
+- `[Table(Schema = "...")]` is now used in expression queries.
+- Console applications that call `BuildServiceProvider()` need their own reference to `Microsoft.Extensions.DependencyInjection`.
+
+Fixed:
+
+- A connection lost during a transaction no longer lets the remaining commands run outside it.
+- Expression queries send values as parameters. This closes an SQL injection hole on MySQL and MariaDB, and fixes `null`, `DateTime`, `Guid` and enum values and non-English cultures.
+- SQLite: `DateTime`, `Guid` and `decimal` parameters were stored as empty strings. **Check data written with 1.0.2.**
+- Oracle: parameters are matched by name, like the other providers. If the names do not match the SQL, they are matched by position as before.
+- Output parameters return their value.
+- `DataSet` accepts duplicate column names and loads all result sets.
+- Managers can be used in synchronous dependency injection scopes.
+- Connection strings no longer appear in error messages.
+
+Performance compared with 1.0.2 (median times, .NET 10; run `DBN.DatabaseManager.Benchmarks/compare.sh` to repeat):
+
+| Mapping 256 rows | 1.0.2    | 2.0.0    | Memory |
+| ---------------- | -------- | -------- | ------ |
+| Oracle (remote)  | 565 ms   | 124 ms   | -65%   |
+| SQLite           | 2.6 ms   | 1.2 ms   | -78%   |
+| MySQL            | 6.2 ms   | 4.5 ms   | -26%   |
+| MariaDB          | 6.8 ms   | 5.1 ms   | -26%   |
+| SQL Server       | 48 ms    | 44 ms    | -84%   |
+| IRIS (remote)    | 135 ms   | 133 ms   | -58%   |
 
 ---
 

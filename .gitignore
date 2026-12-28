@@ -365,3 +365,4 @@ FodyWeavers.xsd
 # Allow NuGet packages in Versions folder
 !DBN.DatabaseManager/Versions/
 !DBN.DatabaseManager/Versions/*.nupkg
+!DBN.DatabaseManager/Versions/archive/*.nupkg

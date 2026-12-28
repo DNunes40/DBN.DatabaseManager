@@ -1,4 +1,4 @@
-﻿using DBN.DatabaseManager.Abstractions;
+using DBN.DatabaseManager.Abstractions;
 using DBN.DatabaseManager.Abstractions.Helpers;
 
 namespace DBN.DatabaseManager.Tests
@@ -64,25 +64,32 @@ namespace DBN.DatabaseManager.Tests
 
             var _database = _fixture.GetProvider(provider);
 
-            await _database.BeginTransactionAsync();
+            try
+            {
+                await _database.BeginTransactionAsync();
 
-            var affected = await _database.ExecuteNonQueryAsync(sql);
-            Assert.Equal(1, affected);
+                var affected = await _database.ExecuteNonQueryAsync(sql);
+                Assert.Equal(1, affected);
 
-            var objInsideTx = await GetRow(_database, provider, id);
+                var objInsideTx = await GetRow(_database, provider, id);
 
-            Assert.NotNull(objInsideTx);
-            Assert.Equal(42, objInsideTx.IntValue);
+                Assert.NotNull(objInsideTx);
+                Assert.Equal(42, objInsideTx.IntValue);
 
-            await _database.CommitTransactionAsync();
+                await _database.CommitTransactionAsync();
 
-            // Assert AFTER commit
-            var objAfterCommit = await GetRow(_database, provider, id);
+                // Assert AFTER commit
+                var objAfterCommit = await GetRow(_database, provider, id);
 
-            Assert.NotNull(objAfterCommit);
-            Assert.Equal(42, objAfterCommit.IntValue);
-
-            TestFixture.NeedTableCleanup = true;
+                Assert.NotNull(objAfterCommit);
+                Assert.Equal(42, objAfterCommit.IntValue);
+            }
+            finally
+            {
+                // Only removes this test's row, so that test runs can share a database
+                await _database.RollbackTransactionAsync();
+                await _database.ExecuteNonQueryAsync($"DELETE FROM {table} WHERE Id = {id}");
+            }
         }
 
         public static IEnumerable<object[]> Transaction_ShoudNotPersistTestData
@@ -111,7 +118,7 @@ namespace DBN.DatabaseManager.Tests
 
         private int GetUniqueId()
         {
-            return new Random().Next(10002, 20000);
+            return Random.Shared.Next(1_000_000, int.MaxValue);
         }
     }
 }

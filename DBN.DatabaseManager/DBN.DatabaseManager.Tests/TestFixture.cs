@@ -22,103 +22,112 @@ namespace DBN.DatabaseManager.Tests
     {
         public ServiceProvider ServiceProvider { get; }
 
-        public static bool NeedTableCleanup = false;
+        private readonly IConfigurationRoot _configuration;
+
+        private readonly string _basePath = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
 
         public TestFixture()
         {
-            var basePath = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
+            _configuration = TestConfiguration.Load(_basePath, TestConfiguration.CurrentEnvironment);
 
-            var configPath = Path.Combine(basePath, "appsettings.json");
+            var tnsPath = _configuration["OracleTnsPath"];
 
-            var configuration = new ConfigurationBuilder().SetBasePath(basePath).AddJsonFile(configPath, optional: false, reloadOnChange: true).Build();
-
-            Environment.SetEnvironmentVariable("TNS_ADMIN", configuration.GetValue<string>("OracleTnsPath"));
+            if (!string.IsNullOrWhiteSpace(tnsPath))
+            {
+                Environment.SetEnvironmentVariable("TNS_ADMIN", tnsPath);
+            }
 
             var services = new ServiceCollection();
 
-            services.AddScoped<IOracleDbManager>(provider => new OracleDbManager(configuration.GetConnectionString("ORACLE")!));
-
-            services.AddScoped<IOracleDbManager>(provider => new OracleDbManager(configuration.GetConnectionString("ORACLE")!, provider, $"{FactoryEnumType.Oracle.ToString()}1"));
-
-            services.AddScoped<IOracleDbManager>(provider => new OracleDbManager(configuration.GetConnectionString("ORACLE")!, provider, $"{FactoryEnumType.Oracle.ToString()}2"));
-
-            services.AddScoped<ISqlServerDbManager>(provider => new SqlServerDbManager(configuration.GetConnectionString("SQLSERVER")!));
-
-            services.AddScoped<ISqlServerDbManager>(provider => new SqlServerDbManager(configuration.GetConnectionString("SQLSERVER")!, provider, $"{FactoryEnumType.SqlServer.ToString()}1"));
-
-            services.AddScoped<ISqlServerDbManager>(provider => new SqlServerDbManager(configuration.GetConnectionString("SQLSERVER")!, provider, $"{FactoryEnumType.SqlServer.ToString()}2"));
-
-            services.AddScoped<IIrisDbManager>(provider => new IrisDbManager(configuration.GetConnectionString("IRIS")!));
-
-            services.AddScoped<IIrisDbManager>(provider => new IrisDbManager(configuration.GetConnectionString("IRIS")!, provider, $"{FactoryEnumType.Iris.ToString()}1"));
-
-            services.AddScoped<IIrisDbManager>(provider => new IrisDbManager(configuration.GetConnectionString("IRIS")!, provider, $"{FactoryEnumType.Iris.ToString()}2"));
-
-            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db;Pooling=false;")));
-
-            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db;Pooling=false;"), provider, $"{FactoryEnumType.Sqlite.ToString()}1"));
-
-            services.AddScoped<ISQLiteDbManager>(provider => new SQLiteDbManager(Path.Combine(basePath, "SQLite.db;Pooling=false;"), provider, $"{FactoryEnumType.Sqlite.ToString()}2"));
-
-            services.AddScoped<IMariaDbManager>(provider => new MariaDbManager(configuration.GetConnectionString("MARIADB")!));
-
-            services.AddScoped<IMariaDbManager>(provider => new MariaDbManager(configuration.GetConnectionString("MARIADB")!, provider, $"{FactoryEnumType.MariaDb.ToString()}1"));
-
-            services.AddScoped<IMariaDbManager>(provider => new MariaDbManager(configuration.GetConnectionString("MARIADB")!, provider, $"{FactoryEnumType.MariaDb.ToString()}2"));
-
-            services.AddScoped<IMySqlDbManager>(provider => new MySqlDbManager(configuration.GetConnectionString("MYSQL")!));
-
-            services.AddScoped<IMySqlDbManager>(provider => new MySqlDbManager(configuration.GetConnectionString("MYSQL")!, provider, $"{FactoryEnumType.MySQL.ToString()}1"));
-
-            services.AddScoped<IMySqlDbManager>(provider => new MySqlDbManager(configuration.GetConnectionString("MYSQL")!, provider, $"{FactoryEnumType.MySQL.ToString()}2"));
+            Register<IOracleDbManager>(services, FactoryEnumType.Oracle);
+            Register<ISqlServerDbManager>(services, FactoryEnumType.SqlServer);
+            Register<IIrisDbManager>(services, FactoryEnumType.Iris);
+            Register<ISQLiteDbManager>(services, FactoryEnumType.Sqlite);
+            Register<IMariaDbManager>(services, FactoryEnumType.MariaDb);
+            Register<IMySqlDbManager>(services, FactoryEnumType.MySQL);
 
             ServiceProvider = services.BuildServiceProvider();
         }
 
-        public IDbManager GetProvider(FactoryEnumType provider)
+        // One default manager and two named ones per provider
+        private void Register<T>(IServiceCollection services, FactoryEnumType provider) where T : class, IDbManager
         {
-            var identifier = "DEFAULT_CONNECTION";
+            services.AddScoped(_ => (T)CreateManager(provider));
+            services.AddScoped(sp => (T)CreateManager(provider, sp, $"{provider}1"));
+            services.AddScoped(sp => (T)CreateManager(provider, sp, $"{provider}2"));
+        }
 
-            if (provider == FactoryEnumType.SqlServer)
+        /// <summary>Creates a manager that the caller owns. Skips the test when the provider has no connection string.</summary>
+        public IDbManager CreateManager(FactoryEnumType provider, IServiceProvider? services = null, string? identifier = null)
+        {
+            var cs = GetConnectionString(provider);
+
+            if (services == null || identifier == null)
             {
-                return ResolveProvider<ISqlServerDbManager>(identifier);
+                return provider switch
+                {
+                    FactoryEnumType.Oracle => new OracleDbManager(cs),
+                    FactoryEnumType.SqlServer => new SqlServerDbManager(cs),
+                    FactoryEnumType.Iris => new IrisDbManager(cs),
+                    FactoryEnumType.Sqlite => new SQLiteDbManager(cs),
+                    FactoryEnumType.MariaDb => new MariaDbManager(cs),
+                    FactoryEnumType.MySQL => new MySqlDbManager(cs),
+                    _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null)
+                };
             }
 
+            return provider switch
+            {
+                FactoryEnumType.Oracle => new OracleDbManager(cs, services, identifier),
+                FactoryEnumType.SqlServer => new SqlServerDbManager(cs, services, identifier),
+                FactoryEnumType.Iris => new IrisDbManager(cs, services, identifier),
+                FactoryEnumType.Sqlite => new SQLiteDbManager(cs, services, identifier),
+                FactoryEnumType.MariaDb => new MariaDbManager(cs, services, identifier),
+                FactoryEnumType.MySQL => new MySqlDbManager(cs, services, identifier),
+                _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null)
+            };
+        }
+
+        private string GetConnectionString(FactoryEnumType provider)
+        {
             if (provider == FactoryEnumType.Sqlite)
             {
-                return ResolveProvider<ISQLiteDbManager>(identifier);
+                return Path.Combine(_basePath, "SQLite.db;Pooling=false;");
             }
 
-            if (provider == FactoryEnumType.MySQL)
+            var connectionString = _configuration.GetConnectionString(provider.ToString().ToUpperInvariant());
+
+            Assert.SkipWhen(string.IsNullOrWhiteSpace(connectionString), $"No connection string is configured for {provider}.");
+
+            return connectionString!;
+        }
+
+        public IDbManager GetProvider(FactoryEnumType provider)
+        {
+            const string identifier = "DEFAULT_CONNECTION";
+
+            return provider switch
             {
-                return ResolveProvider<IMySqlDbManager>(identifier);
-            }
-
-            if (provider == FactoryEnumType.MariaDb)
-            {
-                return ResolveProvider<IMariaDbManager>(identifier);
-            }
-
-            if (provider == FactoryEnumType.Oracle)
-            {
-                return ResolveProvider<IOracleDbManager>(identifier);
-            }
-
-            if (provider == FactoryEnumType.Iris)
-            {
-                return ResolveProvider<IIrisDbManager>(identifier);
-            }
-
-            throw new ArgumentOutOfRangeException(nameof(provider), provider, null);
+                FactoryEnumType.SqlServer => ResolveProvider<ISqlServerDbManager>(identifier),
+                FactoryEnumType.Sqlite => ResolveProvider<ISQLiteDbManager>(identifier),
+                FactoryEnumType.MySQL => ResolveProvider<IMySqlDbManager>(identifier),
+                FactoryEnumType.MariaDb => ResolveProvider<IMariaDbManager>(identifier),
+                FactoryEnumType.Oracle => ResolveProvider<IOracleDbManager>(identifier),
+                FactoryEnumType.Iris => ResolveProvider<IIrisDbManager>(identifier),
+                _ => throw new ArgumentOutOfRangeException(nameof(provider), provider, null)
+            };
         }
 
         public IDbManager ResolveProvider<T>(string identifier) where T : IDbManager
         {
             var managers = ServiceProvider.GetRequiredService<IEnumerable<T>>();
 
-            var manager = managers.First(x => x.Identifier == identifier);
+            return managers.First(x => x.Identifier == identifier);
+        }
 
-            return manager;
+        public static string GetTable(FactoryEnumType provider)
+        {
+            return provider == FactoryEnumType.Iris ? "Test.TestDbExtensions" : "TestDbExtensions";
         }
 
         public DbParameter GetParameter(FactoryEnumType provider, string parameterName, object? value)
@@ -175,23 +184,9 @@ namespace DBN.DatabaseManager.Tests
             return ValueTask.CompletedTask;
         }
 
-        public async ValueTask DisposeAsync()
+        public ValueTask DisposeAsync()
         {
-            if (!NeedTableCleanup)
-            {
-                return;
-            }
-
-            foreach (FactoryEnumType provider in Enum.GetValues<FactoryEnumType>())
-            {
-                var dm = GetProvider(provider);
-
-                var table = provider == FactoryEnumType.Iris ? "Test.TestDbExtensions" : "TestDbExtensions";
-
-                await dm.ExecuteNonQueryAsync($"DELETE FROM {table} WHERE Id > 4");
-            }
-
-            NeedTableCleanup = false;
+            return ServiceProvider.DisposeAsync();
         }
     }
 }

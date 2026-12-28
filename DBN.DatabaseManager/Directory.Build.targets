@@ -1,0 +1,18 @@
+<Project>
+
+  <PropertyGroup Condition="'$(IsPackable)' != 'false'">
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildThisFileDirectory)..\README.md" Pack="true" PackagePath="README.md" Visible="false" />
+    <None Include="$(MSBuildProjectDirectory)/*con.png" Pack="true" PackagePath="Icon.png" Visible="false" />
+  </ItemGroup>
+
+  <!-- Keep a copy of every release package in the Versions folder -->
+  <Target Name="CopyPackageToVersions" AfterTargets="Pack" Condition="'$(Configuration)' == 'Release' and '$(IsPackable)' != 'false'">
+    <Copy SourceFiles="$(PackageOutputPath)$(PackageId).$(PackageVersion).nupkg" DestinationFolder="$(MSBuildThisFileDirectory)Versions" />
+  </Target>
+
+</Project>

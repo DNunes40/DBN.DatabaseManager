@@ -3,7 +3,7 @@
 namespace DBN.DatabaseManager.Abstractions
 {
     /// <summary>
-    /// Custom exception for database-related errors in UHS.DatabaseManager.
+    /// Custom exception for database-related errors in DBN.DatabaseManager.
     /// </summary>
     public class DatabaseManagerException : Exception
     {
@@ -23,7 +23,7 @@ namespace DBN.DatabaseManager.Abstractions
         public DatabaseManagerException(Exception innerException, string? sql = null, IEnumerable<DbParameter>? parameters = null) : base(innerException.Message, innerException)
         {
             Sql = sql ?? string.Empty;
-            Parameters = parameters == null || !parameters.Any() ? "" : string.Join("\n", parameters.Select(p => $"{p.ParameterName}={p.Value ?? ""}"));
+            Parameters = FormatParameters(parameters);
         }
 
         /// <summary>
@@ -32,7 +32,7 @@ namespace DBN.DatabaseManager.Abstractions
         public DatabaseManagerException(string message, string? sql = null, IEnumerable<DbParameter>? parameters = null) : base(message)
         {
             Sql = sql ?? string.Empty;
-            Parameters = parameters == null || !parameters.Any() ? "" : string.Join("\n", parameters.Select(p => $"{p.ParameterName}={p.Value ?? ""}"));
+            Parameters = FormatParameters(parameters);
         }
 
         /// <summary>
@@ -41,13 +41,18 @@ namespace DBN.DatabaseManager.Abstractions
         public DatabaseManagerException(string message, Exception? innerException, string? sql = null, IEnumerable<DbParameter>? parameters = null) : base(message, innerException)
         {
             Sql = sql ?? string.Empty;
-            Parameters = parameters == null || !parameters.Any() ? "" : string.Join("\n", parameters.Select(p => $"{p.ParameterName}={p.Value ?? ""}"));
+            Parameters = FormatParameters(parameters);
+        }
+
+        private static string FormatParameters(IEnumerable<DbParameter>? parameters)
+        {
+            return parameters == null ? "" : string.Join("\n", parameters.Select(p => $"{p.ParameterName}={p.Value ?? ""}"));
         }
 
         public override string ToString()
         {
             var name = InnerException == null ? "Exception" : InnerException!.GetType().Name;
-            return $"{name}: {Message}\nSQL: {Sql}\nParameters: {Parameters}";
+            return $"{name}: {Message}\nSQL: {Sql}\nParameters: {Parameters}\n{InnerException?.StackTrace}\n{StackTrace}".TrimEnd();
         }
     }
 }

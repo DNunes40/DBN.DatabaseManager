@@ -7,7 +7,7 @@ using System.Linq.Expressions;
 
 namespace DBN.DatabaseManager.Abstractions
 {
-    public abstract class DbManager : IDbManager, IAsyncDisposable
+    public abstract class DbManager : IDbManager, IDisposable
     {
         private readonly string _identifier;
         string IDbManager.Identifier { get => _identifier; }
@@ -16,13 +16,14 @@ namespace DBN.DatabaseManager.Abstractions
 
         private readonly DbProviderFactory _factory;
 
-        private readonly FactoryEnumType _factoryType;
+        private readonly FactoryEnumType? _factoryType;
 
         private readonly string _connectionString;
         private bool _disposed;
 
         private DbConnection? _connection;
         private DbTransaction? _transaction;
+        private readonly List<(DbCommand Command, DbDataReader Reader)> _openReaders = [];
 
         public DbManager(string connectionString, DbProviderFactory factory, IServiceProvider? serviceProvider, string? identifier)
         {
@@ -31,20 +32,15 @@ namespace DBN.DatabaseManager.Abstractions
                 throw new ArgumentException("Connection string cannot be null or empty.", nameof(connectionString));
             }
 
-            _connectionString = connectionString;
-
             _factory = factory ?? throw new ArgumentNullException(nameof(factory), "DbProviderFactory cannot be null.");
 
             _serviceProvider = serviceProvider;
 
             _identifier = identifier ?? "DEFAULT_CONNECTION";
-           
+
             _factoryType = GetCurrentFactoryType();
-          
-            if (_factoryType == FactoryEnumType.Sqlite && !_connectionString.StartsWith("Data Source=", StringComparison.OrdinalIgnoreCase))
-            {
-                _connectionString = $"Data Source={_connectionString}";
-            }
+
+            _connectionString = _factoryType == FactoryEnumType.Sqlite ? NormalizeSqliteConnectionString(connectionString) : connectionString;
         }
 
         public T ResolveDbManager<T>(string identifier) where T : IDbManager
@@ -62,58 +58,53 @@ namespace DBN.DatabaseManager.Abstractions
             return allManagers.FirstOrDefault(m => m.Identifier == identifier) ?? throw new KeyNotFoundException($"No {typeof(T).Name} registered with identifier '{identifier}'.");
         }
 
+        /// <summary>
+        /// Returns the open connection, opening it on first use and reopening it if it was lost while idle.
+        /// </summary>
         protected async Task<DbConnection> GetConnection()
         {
-            if (_connection == null)
+            if (_disposed)
             {
-                try
-                {
-                    _connection = _factory.CreateConnection();
-
-                    if (_connection == null)
-                    {
-                        throw new DatabaseManagerException($"Failed to create a connection using connection string '{_connectionString}'.");
-                    }
-                }
-                catch (Exception exc)
-                {
-                    throw new DatabaseManagerException("Failed to create connection.", exc);
-                }
-
-                _connection.ConnectionString = _connectionString;
-
-                await _connection.OpenAsync();
-
-                return _connection;
+                throw new ObjectDisposedException(GetType().Name);
             }
-            else if (_connection.State != ConnectionState.Open)
+
+            if (_connection != null)
             {
-                try { await _connection.CloseAsync(); } catch { }
-                try { await _connection.DisposeAsync(); } catch { }
+                if (IsOpen(_connection))
+                {
+                    return _connection;
+                }
+
+                if (_transaction != null)
+                {
+                    // Reconnecting here would run the rest of the caller's work outside the transaction.
+                    throw new DatabaseManagerException("The connection was lost while a transaction was active. Roll back the transaction and start again.");
+                }
+
+                await _connection.DisposeAsync().ConfigureAwait(false);
                 _connection = null;
-
-                try
-                {
-                    _connection = _factory.CreateConnection();
-
-                    if (_connection == null)
-                    {
-                        throw new DatabaseManagerException($"Failed to create a connection using connection string '{_connectionString}'.");
-                    }
-                }
-                catch (Exception exc)
-                {
-                    throw new DatabaseManagerException("Failed to create connection.", exc);
-                }
-
-                _connection.ConnectionString = _connectionString;
-
-                await _connection.OpenAsync();
-
-                return _connection;
             }
 
-            return _connection;
+            // The connection string is left out of the message because it usually contains a password.
+            var connection = _factory.CreateConnection() ?? throw new DatabaseManagerException("Failed to create connection.");
+
+            try
+            {
+                connection.ConnectionString = _connectionString;
+                await connection.OpenAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+
+            return _connection = connection;
+        }
+
+        private static bool IsOpen(DbConnection connection)
+        {
+            return (connection.State & ConnectionState.Open) != 0;
         }
 
         public async Task BeginTransactionAsync()
@@ -123,59 +114,119 @@ namespace DBN.DatabaseManager.Abstractions
                 throw new InvalidOperationException("An async transaction is already active.");
             }
 
-            var connection = await GetConnection();
-            _transaction = await connection.BeginTransactionAsync();
+            try
+            {
+                var connection = await GetConnection().ConfigureAwait(false);
+                _transaction = await connection.BeginTransactionAsync().ConfigureAwait(false);
+            }
+            catch (Exception exc) when (exc is not DatabaseManagerException)
+            {
+                throw new DatabaseManagerException(exc);
+            }
         }
 
-        public async Task CommitTransactionAsync()
+        public Task CommitTransactionAsync()
         {
-            if (_transaction == null)
+            return EndTransactionAsync(static transaction => transaction.CommitAsync());
+        }
+
+        public Task RollbackTransactionAsync()
+        {
+            // The server has already rolled back when the connection is gone.
+            return EndTransactionAsync(transaction => _connection != null && IsOpen(_connection) ? transaction.RollbackAsync() : Task.CompletedTask);
+        }
+
+        private async Task EndTransactionAsync(Func<DbTransaction, Task> end)
+        {
+            var transaction = _transaction;
+
+            if (transaction == null)
             {
                 return;
             }
 
             try
             {
-                await _transaction.CommitAsync();
+                await end(transaction).ConfigureAwait(false);
+            }
+            catch (Exception exc)
+            {
+                throw new DatabaseManagerException(exc);
             }
             finally
             {
-                await _transaction.DisposeAsync();
                 _transaction = null;
+                await transaction.DisposeAsync().ConfigureAwait(false);
             }
         }
 
-        public async Task RollbackTransactionAsync()
+
+        /// <summary>
+        /// Lets a provider adjust a command after its text and parameters are set and before it runs.
+        /// </summary>
+        protected virtual void ConfigureCommand(DbCommand command) { }
+
+        private async Task<DbCommand> CreateCommandAsync(string sql, DbParameter[]? parameters)
         {
-            if (_transaction == null)
-            {
-                return;
-            }
+            await ReleaseFinishedReadersAsync().ConfigureAwait(false);
 
-            try
+            var connection = await GetConnection().ConfigureAwait(false);
+            var command = DbCommandHelper.CreateCommand(_factory, connection, sql, _transaction, parameters);
+
+            ConfigureCommand(command);
+
+            return command;
+        }
+
+        // A command has to outlive its reader, and the caller owns the reader, so commands are released once their reader is closed.
+        private async Task ReleaseFinishedReadersAsync(bool closeAll = false)
+        {
+            for (int i = _openReaders.Count - 1; i >= 0; i--)
             {
-                await _transaction.RollbackAsync();
-            }
-            finally
-            {
-                await _transaction.DisposeAsync();
-                _transaction = null;
+                var (command, reader) = _openReaders[i];
+
+                if (closeAll)
+                {
+                    try { await reader.DisposeAsync().ConfigureAwait(false); } catch { /* the connection may already be gone */ }
+                }
+
+                if (closeAll || reader.IsClosed)
+                {
+                    _openReaders.RemoveAt(i);
+                    DbCommandHelper.Release(command);
+                }
             }
         }
 
+        // Keeps the original exception when it already carries the SQL.
+        private static bool NeedsSqlDetails(Exception exc)
+        {
+            return exc is not DatabaseManagerException { Sql.Length: > 0 };
+        }
 
         public async Task<DbDataReader> ExecuteReaderAsync(string sql, params DbParameter[] parameters)
         {
+            DbCommand? command = null;
+
             try
             {
-                var connection = await GetConnection();
-                var command = DbCommandHelper.CreateCommand(_factory, connection, sql, _transaction, parameters);
-                var reader = await command.ExecuteReaderAsync(CommandBehavior.Default);
+                command = await CreateCommandAsync(sql, parameters).ConfigureAwait(false);
+                var reader = await command.ExecuteReaderAsync(CommandBehavior.Default).ConfigureAwait(false);
+
+                _openReaders.Add((command, reader));
+
                 return reader;
             }
             catch (Exception exc)
             {
-                throw new DatabaseManagerException(exc, sql, parameters);
+                var error = new DatabaseManagerException(exc, sql, parameters);
+
+                if (command != null)
+                {
+                    DbCommandHelper.Release(command);
+                }
+
+                throw error;
             }
         }
 
@@ -191,274 +242,226 @@ namespace DBN.DatabaseManager.Abstractions
             return parameters;
         }
 
-        public async Task<DbDataReader> ExecuteStoredProcedureAsync(string procedureName, params DbParameter[] parameters)
+        public Task<DbDataReader> ExecuteStoredProcedureAsync(string procedureName, params DbParameter[] parameters)
         {
-            var sql = "";
+            string sql;
 
-            try
+            if (_factoryType == FactoryEnumType.Oracle)
             {
-                if (_factoryType == FactoryEnumType.Oracle)
-                {
-                    parameters = ProcessProcedureParameters(parameters);
-                }
-                
-                if (_factoryType == FactoryEnumType.Oracle)
-                {
-                    var paramList = string.Join(", ", parameters.Select(p => p.ParameterName.StartsWith(":") ? p.ParameterName : $":{p.ParameterName}"));
-                    sql = $"BEGIN {procedureName}({paramList}); END;";
-                }
-                else if (_factoryType == FactoryEnumType.SqlServer)
-                {
-                    var paramList = string.Join(", ", parameters.Select(p => p.ParameterName.StartsWith("@") ? p.ParameterName : $"@{p.ParameterName}"));
-                    sql = $"EXEC {procedureName} {paramList};";
-                }
-                else
-                {
-                    var paramList = string.Join(", ", parameters.Select(_ => "?"));
-                    sql = $"CALL {procedureName}({paramList});";
-                }
+                parameters = ProcessProcedureParameters(parameters);
+                sql = $"BEGIN {procedureName}({JoinPlaceholders(parameters)}); END;";
+            }
+            else if (_factoryType == FactoryEnumType.SqlServer)
+            {
+                var arguments = parameters.Select(p => Placeholder(p) + (p.Direction is ParameterDirection.Output or ParameterDirection.InputOutput ? " OUTPUT" : ""));
+                sql = $"EXEC {procedureName} {string.Join(", ", arguments)};";
+            }
+            else
+            {
+                sql = $"CALL {procedureName}({string.Join(", ", parameters.Select(_ => "?"))});";
+            }
 
-                var connection = await GetConnection();
-                var command = DbCommandHelper.CreateCommand(_factory, connection, sql, _transaction, parameters);
-                var reader = await command.ExecuteReaderAsync(CommandBehavior.Default);
-                return reader;
-            }
-            catch (Exception exc)
-            {
-                throw new DatabaseManagerException(exc, sql, parameters);
-            }
+            return ExecuteReaderAsync(sql, parameters);
         }
 
 
-        public async Task<T?> ExecuteFunctionAsync<T>(string functionName, params DbParameter[] parameters)
+        public Task<T?> ExecuteFunctionAsync<T>(string functionName, params DbParameter[] parameters)
         {
-            var sql = "";
+            var sql = $"SELECT {functionName}({JoinPlaceholders(parameters)})";
 
-            try
+            if (_factoryType == FactoryEnumType.Oracle)
             {
-                if (_factoryType == FactoryEnumType.Oracle)
-                {
-                    var paramList = string.Join(", ", parameters.Select(p => p.ParameterName.StartsWith(":") ? p.ParameterName : $":{p.ParameterName}"));
-
-                    sql = $"SELECT {functionName}({paramList}) FROM DUAL";
-                }
-                else
-                {
-                    var paramList = string.Join(", ", parameters.Select(p => p.ParameterName.StartsWith("@") ? p.ParameterName : $"@{p.ParameterName}"));
-
-                    sql = $"SELECT {functionName}({paramList})";
-                }
-
-                return await ExecuteScalarAsync<T>(sql, parameters);
+                sql += " FROM DUAL";
             }
-            catch (Exception exc)
-            {
-                throw new DatabaseManagerException(exc, sql, parameters);
-            }
+
+            return ExecuteScalarAsync<T>(sql, parameters);
+        }
+
+        private string ParameterPrefix => _factoryType == FactoryEnumType.Oracle ? ":" : "@";
+
+        private string Placeholder(DbParameter parameter)
+        {
+            return parameter.ParameterName.StartsWith(ParameterPrefix) ? parameter.ParameterName : ParameterPrefix + parameter.ParameterName;
+        }
+
+        private string JoinPlaceholders(DbParameter[] parameters)
+        {
+            return string.Join(", ", parameters.Select(Placeholder));
         }
 
 
-        public async Task<T?> QuerySingleAsync<T>(Expression<Func<T, bool>> expr)
+        public Task<T?> QuerySingleAsync<T>(Expression<Func<T, bool>> expr)
         {
-            var sql = "";
-
-            try
-            {
-                sql = SqlBuilderExpression.ExecuteWhere(expr);
-                await using var reader = await ExecuteReaderAsync(sql);
-                var result = FastMapper.MapReader(reader, typeof(T));
-                return (T)(result ?? Activator.CreateInstance(typeof(T))!);
-            }
-            catch (Exception exc)
-            {
-                throw new DatabaseManagerException(exc, sql);
-            }
+            return QueryExpressionAsync<T, T>(expr);
         }
 
         public async Task<List<T>> QueryAsync<T>(Expression<Func<T, bool>> expr)
         {
-            var sql = "";
+            return await QueryExpressionAsync<T, List<T>>(expr).ConfigureAwait(false) ?? [];
+        }
+
+        private Task<TResult?> QueryExpressionAsync<T, TResult>(Expression<Func<T, bool>> expr)
+        {
+            SqlBuilderExpression query;
 
             try
             {
-                sql = SqlBuilderExpression.ExecuteWhere(expr);
-                await using var reader = await ExecuteReaderAsync(sql);
-                var result = FastMapper.MapReader(reader, typeof(List<T>));
-                return (List<T>)(result ?? new List<T>());
+                query = SqlBuilderExpression.Build(expr, ParameterPrefix, guidsAreText: _factoryType == FactoryEnumType.Sqlite);
             }
             catch (Exception exc)
             {
-                throw new DatabaseManagerException(exc, sql);
+                return Task.FromException<TResult?>(new DatabaseManagerException(exc));
             }
+
+            using var command = _factory.CreateCommand() ?? throw new DatabaseManagerException("Failed to create command.");
+
+            var parameters = query.Values.Select((value, index) => CreateFilterParameter(command, $"p{index}", value!)).ToArray();
+
+            return MapToAsync<TResult>(query.Sql, parameters);
         }
 
+        /// <summary>Creates a parameter for a filter value, using a type that the provider can bind.</summary>
+        private DbParameter CreateFilterParameter(DbCommand command, string name, object value)
+        {
+            var parameter = command.CreateParameter();
+            var hasNativeTypes = _factoryType is FactoryEnumType.SqlServer or FactoryEnumType.Sqlite;
+
+            parameter.ParameterName = name;
+            parameter.Value = value switch
+            {
+                Enum e => Convert.ChangeType(e, Enum.GetUnderlyingType(e.GetType()), CultureInfo.InvariantCulture),
+                char c => c.ToString(),
+                sbyte n => (short)n,
+                ushort n => (int)n,
+                uint n => (long)n,
+                ulong n => (decimal)n,
+                Guid g when !hasNativeTypes => g.ToString(),
+                DateOnly d when !hasNativeTypes => d.ToDateTime(TimeOnly.MinValue),
+                TimeOnly t when !hasNativeTypes => t.ToTimeSpan(),
+                _ => value
+            };
+
+            // Without these, the database converts the column instead of the value and cannot use an index on it.
+            if (_factoryType == FactoryEnumType.SqlServer && value is string text && text.All(c => c < 128))
+            {
+                parameter.DbType = DbType.AnsiString;
+
+                if (text.Length <= 4000)
+                {
+                    parameter.Size = 4000; // one query plan for all lengths
+                }
+            }
+            else if (_factoryType == FactoryEnumType.Oracle && value is DateTime date && date.Ticks % TimeSpan.TicksPerSecond == 0)
+            {
+                parameter.DbType = DbType.Date; // an Oracle DATE includes the time
+            }
+            else if (_factoryType == FactoryEnumType.SqlServer && value is DateTime { Year: < 1753 })
+            {
+                parameter.DbType = DbType.DateTime2;
+            }
+
+            return parameter;
+        }
 
 
         public async Task<DataSet> ExecuteDataSetAsync(string sql, params DbParameter[] parameters)
         {
             try
             {
-                await using var reader = await ExecuteReaderAsync(sql, parameters);
-                var dataSet = await LoadDataSetAsync(reader);
+                await using var reader = await ExecuteReaderAsync(sql, parameters).ConfigureAwait(false);
+
+                var dataSet = new DataSet();
+
+                do
+                {
+                    // Statements without a result set have no columns. The first table always exists.
+                    if (reader.FieldCount > 0 || dataSet.Tables.Count == 0)
+                    {
+                        dataSet.Tables.Add(await DataTableLoader.LoadAsync(reader).ConfigureAwait(false));
+                    }
+                }
+                while (await reader.NextResultAsync().ConfigureAwait(false));
+
                 return dataSet;
             }
-            catch (Exception exc)
+            catch (Exception exc) when (NeedsSqlDetails(exc))
             {
                 throw new DatabaseManagerException(exc, sql, parameters);
             }
         }
 
 
-        public async Task<int> ExecuteNonQueryAsync(string sql, params DbParameter[] parameters)
+        public Task<int> ExecuteNonQueryAsync(string sql, params DbParameter[] parameters)
         {
+            return ExecuteCommandAsync(sql, parameters, static command => command.ExecuteNonQueryAsync());
+        }
+
+
+        public Task<long> GetNextSequenceValueAsync(string sequenceName)
+        {
+            var sql = _factoryType == FactoryEnumType.Oracle
+                ? $"SELECT {sequenceName}.NEXTVAL FROM DUAL"
+                : $"SELECT NEXT VALUE FOR {sequenceName}";
+
+            return ExecuteScalarAsync<long>(sql);
+        }
+
+
+        public Task<T?> ExecuteScalarAsync<T>(string sql, params DbParameter[] parameters)
+        {
+            return ExecuteCommandAsync(sql, parameters, static async command =>
+            {
+                var result = await command.ExecuteScalarAsync().ConfigureAwait(false);
+
+                // Strings are returned exactly as stored
+                return result is T value ? value : ValueConverter.To<T>(result);
+            });
+        }
+
+        private async Task<TResult> ExecuteCommandAsync<TResult>(string sql, DbParameter[] parameters, Func<DbCommand, Task<TResult>> execute)
+        {
+            DbCommand? command = null;
+
             try
             {
-                var connection = await GetConnection();
-                var command = DbCommandHelper.CreateCommand(_factory, connection, sql, _transaction, parameters);
-                return await command.ExecuteNonQueryAsync();
+                command = await CreateCommandAsync(sql, parameters).ConfigureAwait(false);
+                return await execute(command).ConfigureAwait(false);
             }
             catch (Exception exc)
             {
                 throw new DatabaseManagerException(exc, sql, parameters);
             }
-        }
-
-
-
-        public async Task<long> GetNextSequenceValueAsync(string sequenceName)
-        {
-            var sql = $"SELECT NEXT VALUE FOR {sequenceName}";
-
-            if (_factoryType == FactoryEnumType.Oracle)
+            finally
             {
-                sql = $"SELECT {sequenceName}.NEXTVAL FROM DUAL";
-            }
-
-            try
-            {
-                return await ExecuteScalarAsync<long>(sql);
-            }
-            catch (Exception exc)
-            {
-                throw new DatabaseManagerException(exc, sql, null);
-            }
-        }
-
-
-
-        public async Task<T?> ExecuteScalarAsync<T>(string sql, params DbParameter[] parameters)
-        {
-            try
-            {
-                var connection = await GetConnection();
-                var command = DbCommandHelper.CreateCommand(_factory, connection, sql, _transaction, parameters);
-
-                var result = await command.ExecuteScalarAsync();
-
-                if (result is DBNull || result == null)
+                if (command != null)
                 {
-                    return default;
-                }
-
-                try
-                {
-                    // Special handling for numeric types
-                    var targetType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
-
-                    if (targetType.IsEnum)
-                    {
-                        return (T)Enum.ToObject(targetType, result);
-                    }
-
-                    if (targetType == typeof(int))
-                    {
-                        return (T)(object)Convert.ToInt32(result, CultureInfo.InvariantCulture);
-                    }
-
-                    if (targetType == typeof(long))
-                    {
-                        return (T)(object)Convert.ToInt64(result, CultureInfo.InvariantCulture);
-                    }
-
-                    if (targetType == typeof(decimal))
-                    {
-                        return (T)(object)Convert.ToDecimal(result, CultureInfo.InvariantCulture);
-                    }
-
-                    if (targetType == typeof(double))
-                    {
-                        return (T)(object)Convert.ToDouble(result, CultureInfo.InvariantCulture);
-                    }
-
-                    if (targetType == typeof(float))
-                    {
-                        return (T)(object)Convert.ToSingle(result, CultureInfo.InvariantCulture);
-                    }
-
-                    return (T?)Convert.ChangeType(result, targetType, CultureInfo.InvariantCulture);
-                }
-                catch (Exception)
-                {
-                    return default;
+                    DbCommandHelper.Release(command);
                 }
             }
-            catch (Exception exc)
-            {
-                throw new DatabaseManagerException(exc, sql, parameters);
-            }
         }
-
 
 
         public async Task<T?> MapToAsync<T>(string sql, params DbParameter[] parameters)
         {
             try
             {
-                await using var reader = await ExecuteReaderAsync(sql, parameters);
+                await using var reader = await ExecuteReaderAsync(sql, parameters).ConfigureAwait(false);
 
-                return await reader.MapTo<T>();
+                return (T?)await FastMapper.MapReaderAsync(reader, typeof(T)).ConfigureAwait(false);
             }
-            catch (DatabaseManagerException exc)
+            catch (Exception exc) when (NeedsSqlDetails(exc))
             {
-                throw new DatabaseManagerException(exc.Message, exc, sql, parameters);
+                throw new DatabaseManagerException(exc, sql, parameters);
             }
         }
 
 
-        private static async Task<DataSet> LoadDataSetAsync(DbDataReader reader)
+        /// <summary>
+        /// Identifies the SQL dialect. Custom providers return null and use the common syntax: @name parameters and CALL.
+        /// </summary>
+        private FactoryEnumType? GetCurrentFactoryType()
         {
-            var table = new DataTable();
-
-            for (int i = 0; i < reader.FieldCount; i++)
-            {
-                table.Columns.Add(reader.GetName(i), reader.GetFieldType(i));
-            }
-
-            while (await reader.ReadAsync())
-            {
-                var row = table.NewRow();
-
-                for (int i = 0; i < reader.FieldCount; i++)
-                {
-                    row[i] = reader.IsDBNull(i) ? DBNull.Value : reader.GetValue(i);
-                }
-
-                table.Rows.Add(row);
-            }
-
-            await reader.DisposeAsync();
-
-            var dataSet = new DataSet();
-            dataSet.Tables.Add(table);
-            return dataSet;
-        }
-
-
-        private FactoryEnumType GetCurrentFactoryType()
-        {
-            var name = _factory.GetType().Name;
-
-            return name switch
+            return _factory.GetType().Name switch
             {
                 "OracleClientFactory" => FactoryEnumType.Oracle,
                 "SqlClientFactory" => FactoryEnumType.SqlServer,
@@ -466,12 +469,26 @@ namespace DBN.DatabaseManager.Abstractions
                 "SqliteFactory" => FactoryEnumType.Sqlite,
                 "MySqlClientFactory" => FactoryEnumType.MySQL,
                 "MariaDbClientFactory" => FactoryEnumType.MariaDb,
-                _ => throw new InvalidOperationException($"Unknown factory type: {name}")
+                _ => null
             };
         }
 
+        // Accepts a plain file path, optionally followed by options, as well as a complete connection string.
+        private static string NormalizeSqliteConnectionString(string connectionString)
+        {
+            var firstKey = connectionString.Split(';')[0].Split('=');
+            var isConnectionString = firstKey.Length > 1 && SqliteKeywords.Contains(firstKey[0].Trim());
 
-        // Dispose pattern
+            return isConnectionString ? connectionString : $"Data Source={connectionString}";
+        }
+
+        private static readonly HashSet<string> SqliteKeywords = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "Data Source", "DataSource", "Filename", "Mode", "Cache", "Password", "Foreign Keys", "Recursive Triggers",
+            "Default Timeout", "Command Timeout", "Pooling", "Vfs"
+        };
+
+
         public async ValueTask DisposeAsync()
         {
             if (_disposed)
@@ -479,20 +496,30 @@ namespace DBN.DatabaseManager.Abstractions
                 return;
             }
 
+            _disposed = true;
+
+            await ReleaseFinishedReadersAsync(closeAll: true).ConfigureAwait(false);
+
             if (_transaction != null)
             {
-                try { await _transaction.RollbackAsync(); } catch { }
-                await _transaction.DisposeAsync();
-                _transaction = null;
+                try { await RollbackTransactionAsync().ConfigureAwait(false); } catch { /* closing the connection rolls back as well */ }
             }
 
             if (_connection != null)
             {
-                await _connection.DisposeAsync();
+                await _connection.DisposeAsync().ConfigureAwait(false);
                 _connection = null;
             }
 
-            _disposed = true;
+            GC.SuppressFinalize(this);
+        }
+
+        /// <summary>
+        /// Supports synchronous scopes, such as <c>using var scope = provider.CreateScope()</c>. Prefer <see cref="DisposeAsync"/>.
+        /// </summary>
+        public void Dispose()
+        {
+            DisposeAsync().AsTask().GetAwaiter().GetResult();
             GC.SuppressFinalize(this);
         }
     }

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Builds against the source by default, or against released packages with -p:Baseline=1.0.2
+    Run compare.sh to measure both and print the difference.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <UserSecretsId>7aa4d1e0-453b-4171-a2d0-381dc820a5f6</UserSecretsId>
+    <RestoreAdditionalProjectSources>$(MSBuildThisFileDirectory)..\Versions\archive</RestoreAdditionalProjectSources>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- The released 1.0.2 packages bring drivers with known advisories. They are only used for comparison. -->
+    <NuGetAudit Condition="'$(Baseline)' != ''">false</NuGetAudit>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.UserSecrets" Version="10.0.16" />
+    <None Include="..\DBN.DatabaseManager.Tests\SQLite.db" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Provider Include="InterSystemsIris;MariaDB;MySQL;Oracle;SQLite;SqlServer" />
+    <ProjectReference Include="@(Provider->'..\DBN.DatabaseManager.%(Identity)\DBN.DatabaseManager.%(Identity).csproj')" Condition="'$(Baseline)' == ''" />
+    <PackageReference Include="@(Provider->'DBN.DatabaseManager.%(Identity)')" Version="$(Baseline)" Condition="'$(Baseline)' != ''" />
+  </ItemGroup>
+
+</Project>

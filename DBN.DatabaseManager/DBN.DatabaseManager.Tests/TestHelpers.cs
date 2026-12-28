@@ -1,4 +1,4 @@
-﻿using DBN.DatabaseManager.Abstractions;
+using DBN.DatabaseManager.Abstractions;
 using DBN.DatabaseManager.Abstractions.Helpers;
 
 namespace DBN.DatabaseManager.Tests
@@ -323,9 +323,6 @@ namespace DBN.DatabaseManager.Tests
             {
                 var testCases = new[]
                 {
-                    new { Expected = 4 },
-                    new { Expected = 4 },
-                    new { Expected = 4 },
                     new { Expected = 4 }
                 };
 

@@ -1,47 +1,94 @@
-﻿using System.Data.Common;
+﻿using System.Collections.Concurrent;
+using System.Data;
+using System.Data.Common;
 using System.Reflection;
 
 namespace DBN.DatabaseManager.Abstractions.Helpers
 {
-    internal class DbCommandHelper
+    internal static class DbCommandHelper
     {
-        public static DbCommand CreateCommand(DbProviderFactory factory, DbConnection connection, string sql, DbTransaction? transaction, DbParameter[]? parameters = null)
+        private static readonly ConcurrentDictionary<Type, PropertyInfo[]> _copyableProperties = new();
+
+        public static DbCommand CreateCommand(DbProviderFactory factory, DbConnection connection, string sql, DbTransaction? transaction, DbParameter[]? parameters)
         {
             var command = factory.CreateCommand() ?? throw new DatabaseManagerException("Failed to create command.");
 
-            command.Connection = connection;
-            command.CommandText = sql;
-            command.CommandType = System.Data.CommandType.Text;
-
-            if (parameters?.Length > 0)
+            try
             {
-                foreach (var parameter in parameters)
+                command.Connection = connection;
+                command.CommandText = sql;
+
+                if (transaction != null)
                 {
-                    command.Parameters.Add(CloneParameter(factory, parameter));
+                    command.Transaction = transaction;
                 }
-            }
 
-            if (transaction != null)
+                foreach (var parameter in parameters ?? [])
+                {
+                    command.Parameters.Add(PrepareParameter(factory, parameter));
+                }
+
+                return command;
+            }
+            catch
             {
-                command.Transaction = transaction;
+                Release(command);
+                throw;
             }
-
-            return command;
         }
 
-        private static DbParameter CloneParameter(DbProviderFactory factory, DbParameter source)
+        /// <summary>Detaches the parameters, so callers can reuse output parameters, and disposes the command.</summary>
+        public static void Release(DbCommand command)
         {
-            DbParameter copy = factory.CreateParameter() ?? (DbParameter?)Activator.CreateInstance(source.GetType()) ?? throw new DatabaseManagerException("Failed to create command parameter.");
+            command.Parameters.Clear();
+            command.Dispose();
+        }
 
-            foreach (var property in source.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
+        /// <summary>
+        /// Input parameters are copied, so callers can reuse them across commands and never see them change.
+        /// Output parameters are used as they are, because the provider has to write the result back to them.
+        /// </summary>
+        private static DbParameter PrepareParameter(DbProviderFactory factory, DbParameter source)
+        {
+            var target = factory.CreateParameter();
+            var isSameType = target == null || target.GetType() == source.GetType();
+
+            if (isSameType && source.Direction != ParameterDirection.Input)
             {
-                if (!property.CanRead || !property.CanWrite)
-                {
-                    continue;
-                }
+                return source;
+            }
 
-                var propertyName = property.Name;
-                var targetProperty = copy.GetType().GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public);
+            if (isSameType && source is ICloneable cloneable)
+            {
+                target = (DbParameter)cloneable.Clone();
+
+                // Not every provider's Clone() carries these over.
+                if (target.Size != source.Size) target.Size = source.Size;
+                if (target.Precision != source.Precision) target.Precision = source.Precision;
+                if (target.Scale != source.Scale) target.Scale = source.Scale;
+            }
+            else
+            {
+                target ??= (DbParameter)Activator.CreateInstance(source.GetType())!;
+                CopyProperties(source, target);
+            }
+
+            target.Value = source.Value ?? DBNull.Value;
+            return target;
+        }
+
+        private static void CopyProperties(DbParameter source, DbParameter target)
+        {
+            var properties = _copyableProperties.GetOrAdd(source.GetType(), static type => type
+                .GetProperties(BindingFlags.Instance | BindingFlags.Public)
+                .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0 && p.Name != nameof(DbParameter.Value))
+                .ToArray());
+
+            var isSameType = source.GetType() == target.GetType();
+
+            foreach (var property in properties)
+            {
+                var targetProperty = isSameType ? property : target.GetType().GetProperty(property.Name);
 
                 if (targetProperty == null || !targetProperty.CanWrite)
                 {
@@ -50,26 +97,19 @@ namespace DBN.DatabaseManager.Abstractions.Helpers
 
                 try
                 {
-                    if (propertyName == nameof(DbParameter.Value))
-                    {
-                        targetProperty.SetValue(copy, source.Value ?? DBNull.Value);
-                        continue;
-                    }
+                    var value = property.GetValue(source);
 
-                    var sourceValue = property.GetValue(source);
-                    if (sourceValue != null || targetProperty.PropertyType.IsValueType)
+                    // Size 0 means "not set". Assigning it makes SQLite truncate dates and GUIDs to an empty string.
+                    if (value != null && !(property.Name == nameof(DbParameter.Size) && value is 0))
                     {
-                        targetProperty.SetValue(copy, sourceValue);
+                        targetProperty.SetValue(target, value);
                     }
                 }
-                catch
+                catch (Exception exc) when (exc is TargetInvocationException or ArgumentException)
                 {
-                    // Some provider-specific parameters expose properties that are not assignable across copies.
-                    // Skip the unsupported ones rather than mutating the original parameter object.
+                    // Some provider-specific properties cannot be assigned in every state or across providers.
                 }
             }
-
-            return copy;
         }
     }
 }

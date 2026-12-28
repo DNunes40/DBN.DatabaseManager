@@ -1,8 +1,8 @@
 ﻿using DBN.DatabaseManager.Abstractions.Helpers;
 using System.Data;
 using System.Data.Common;
-using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 
 namespace DBN.DatabaseManager.Abstractions
@@ -69,14 +69,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <returns>The string value, or <c>null</c> if empty or not found.</returns>
         public static string? GetDBString(this DbDataReader reader, string column)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<string>(data.Value);
+            return ValueConverter.To<string>(GetColumnValue(reader, column));
         }
 
         /// <summary>
@@ -87,14 +80,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <returns>The string value, or <c>null</c> if empty or not found.</returns>
         public static string? GetDBString(this DataRow dataRow, string column)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<string>(data.Value);
+            return ValueConverter.To<string>(GetColumnValue(dataRow, column));
         }
 
 
@@ -147,10 +133,6 @@ namespace DBN.DatabaseManager.Abstractions
                     {
                         value = dataRow.GetDBString(column);
                     }
-                }
-                catch (DatabaseManagerException)
-                {
-                    continue;
                 }
                 catch (Exception)
                 {
@@ -219,10 +201,6 @@ namespace DBN.DatabaseManager.Abstractions
                     value = dataRow.GetDBString(column);
                 }
             }
-            catch (DatabaseManagerException exc)
-            {
-                throw new DatabaseManagerException(exc.Message, exc);
-            }
             catch (Exception exc)
             {
                 throw new DatabaseManagerException(exc.Message, exc);
@@ -266,14 +244,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// </returns>
         public static DateTime? GetDBDate(this DbDataReader reader, string column, string? format = null)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<DateTime>(data.Value, format);
+            return ValueConverter.To<DateTime?>(GetColumnValue(reader, column), format);
         }
 
         /// <summary>
@@ -297,14 +268,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// </returns>
         public static DateTime? GetDBDate(this DataRow dataRow, string column, string? format = null)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<DateTime>(data.Value, format);
+            return ValueConverter.To<DateTime?>(GetColumnValue(dataRow, column), format);
         }
 
 
@@ -319,14 +283,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static int? GetDBInt(this DbDataReader reader, string column)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<int>(data.Value);
+            return ValueConverter.To<int?>(GetColumnValue(reader, column));
         }
 
         /// <summary>
@@ -339,14 +296,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static int? GetDBInt(this DataRow dataRow, string column)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<int>(data.Value);
+            return ValueConverter.To<int?>(GetColumnValue(dataRow, column));
         }
 
 
@@ -361,14 +311,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static double? GetDBDouble(this DbDataReader reader, string column)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<double>(data.Value);
+            return ValueConverter.To<double?>(GetColumnValue(reader, column));
         }
 
         /// <summary>
@@ -381,14 +324,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static double? GetDBDouble(this DataRow dataRow, string column)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<double>(data.Value);
+            return ValueConverter.To<double?>(GetColumnValue(dataRow, column));
         }
 
 
@@ -402,14 +338,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static float? GetDBFloat(this DbDataReader reader, string column)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<float>(data.Value);
+            return ValueConverter.To<float?>(GetColumnValue(reader, column));
         }
 
         /// <summary>
@@ -422,14 +351,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static float? GetDBFloat(this DataRow dataRow, string column)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<float>(data.Value);
+            return ValueConverter.To<float?>(GetColumnValue(dataRow, column));
         }
 
 
@@ -444,14 +366,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static long? GetDBLong(this DbDataReader reader, string column)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<long>(data.Value);
+            return ValueConverter.To<long?>(GetColumnValue(reader, column));
         }
 
         /// <summary>
@@ -464,14 +379,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static long? GetDBLong(this DataRow dataRow, string column)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<long>(data.Value);
+            return ValueConverter.To<long?>(GetColumnValue(dataRow, column));
         }
 
 
@@ -497,14 +405,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// </returns>
         public static bool? GetDBBool(this DbDataReader reader, string column)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<bool>(data.Value);
+            return ValueConverter.To<bool?>(GetColumnValue(reader, column));
         }
 
         /// <summary>
@@ -528,14 +429,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// </returns>
         public static bool? GetDBBool(this DataRow dataRow, string column)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<bool>(data.Value);
+            return ValueConverter.To<bool?>(GetColumnValue(dataRow, column));
         }
 
 
@@ -551,14 +445,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// </returns>
         public static decimal? GetDBDecimal(this DbDataReader reader, string column)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<decimal>(data.Value);
+            return ValueConverter.To<decimal?>(GetColumnValue(reader, column));
         }
 
         /// <summary>
@@ -573,14 +460,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// </returns>
         public static decimal? GetDBDecimal(this DataRow dataRow, string column)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<decimal>(data.Value);
+            return ValueConverter.To<decimal?>(GetColumnValue(dataRow, column));
         }
 
 
@@ -606,14 +486,7 @@ namespace DBN.DatabaseManager.Abstractions
 
         private static TResult? GetDBParseJsonImplementation<TSource, TResult>(TSource source, string column)
         {
-            var value = GetColumnObject(source, column);
-
-            if (value == null || value.Value == null)
-            {
-                return default;
-            }
-
-            var json = value.Value.ToString()?.Trim();
+            var json = GetColumnValue(source, column)?.ToString()?.Trim();
 
             if (string.IsNullOrEmpty(json))
             {
@@ -640,14 +513,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static Guid? GetDBGuid(this DbDataReader reader, string column)
         {
-            var data = GetColumnObject(reader, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<Guid>(data.Value);
+            return ValueConverter.To<Guid?>(GetColumnValue(reader, column));
         }
 
         /// <summary>
@@ -658,14 +524,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="column">The column name to retrieve.</param>
         public static Guid? GetDBGuid(this DataRow dataRow, string column)
         {
-            var data = GetColumnObject(dataRow, column);
-
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            return ConvertValueAuto<Guid>(data.Value);
+            return ValueConverter.To<Guid?>(GetColumnValue(dataRow, column));
         }
 
 
@@ -749,32 +608,14 @@ namespace DBN.DatabaseManager.Abstractions
 
         private static MemoryStream? GetDBStreamImplementation<T>(T source, string column)
         {
-            var data = GetColumnObject(source, column);
+            var value = GetColumnValue(source, column);
 
-            if (data == null || data.Value == null)
-            {
-                return null;
-            }
-
-            if (data.Value is byte[] bytes)
+            if (value is byte[] bytes)
             {
                 return new MemoryStream(bytes);
             }
 
-            if (data.Value is IConvertible)
-            {
-                try
-                {
-                    var bytesFromString = System.Text.Encoding.UTF8.GetBytes(data.Value.ToString()!);
-                    return new MemoryStream(bytesFromString);
-                }
-                catch
-                {
-                    return null;
-                }
-            }
-
-            return null;
+            return value is IConvertible ? new MemoryStream(Encoding.UTF8.GetBytes(value.ToString()!)) : null;
         }
 
 
@@ -821,250 +662,7 @@ namespace DBN.DatabaseManager.Abstractions
 
         private static TResult? GetDBValueAsImplementation<TSource, TResult>(TSource source, string column)
         {
-            var data = GetColumnObject(source, column);
-
-            if (data == null)
-            {
-                return default;
-            }
-
-            return ConvertValueAuto<TResult>(data.Value);
-        }
-
-
-        internal static TResult? ConvertValueAuto<TResult>(object? value, string? format = null)
-        {
-            if (value == null || value == DBNull.Value)
-            {
-                return default;
-            }
-
-            if (value is string)
-            {
-                return ConvertValue<TResult>(value, format);
-            }
-
-            return ConvertValueStrict<TResult>(value);
-        }
-
-        // STRING-based
-        private static TResult? ConvertValue<TResult>(object? value, string? format = null)
-        {
-            if (value == null || value == DBNull.Value)
-            {
-                return default;
-            }
-
-            Type targetType = typeof(TResult);
-            Type? underlyingType = Nullable.GetUnderlyingType(targetType);
-
-            if (underlyingType != null)
-            {
-                targetType = underlyingType;
-            }
-
-            var strValue = value.ToString()?.Trim();
-
-            if (string.IsNullOrEmpty(strValue))
-            {
-                return default;
-            }
-
-            try
-            {
-                if (targetType == typeof(string))
-                {
-                    return (TResult)(object)strValue;
-                }
-
-                if (targetType == typeof(int))
-                {
-                    return int.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var i)
-                        ? (TResult)(object)i
-                        : throw new InvalidCastException($"Could not convert '{strValue}' to Int32.");
-                }
-
-                if (targetType == typeof(long))
-                {
-                    return long.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var l)
-                        ? (TResult)(object)l
-                        : throw new InvalidCastException($"Could not convert '{strValue}' to Int64.");
-                }
-
-                if (targetType == typeof(double))
-                {
-                    return double.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var d)
-                        ? (TResult)(object)d
-                        : throw new InvalidCastException($"Could not convert '{strValue}' to Double.");
-                }
-
-                if (targetType == typeof(float))
-                {
-                    return float.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var f)
-                        ? (TResult)(object)f
-                        : throw new InvalidCastException($"Could not convert '{strValue}' to Single.");
-                }
-
-                if (targetType == typeof(decimal))
-                {
-                    return decimal.TryParse(strValue, NumberStyles.Any, CultureInfo.InvariantCulture, out var dec)
-                        ? (TResult)(object)dec
-                        : throw new InvalidCastException($"Could not convert '{strValue}' to Decimal.");
-                }
-
-                if (targetType == typeof(bool))
-                {
-                    if (TrueValues.Contains(strValue))
-                    {
-                        return (TResult)(object)true;
-                    }
-
-                    if (FalseValues.Contains(strValue))
-                    {
-                        return (TResult)(object)false;
-                    }
-
-                    throw new InvalidCastException($"Could not convert '{strValue}' to Boolean.");
-                }
-
-                if (targetType == typeof(Guid))
-                {
-                    return Guid.TryParse(strValue, out var guid)
-                        ? (TResult)(object)guid
-                        : throw new InvalidCastException($"Could not convert '{strValue}' to Guid.");
-                }
-
-                if (targetType == typeof(DateTime))
-                {
-                    if (string.IsNullOrWhiteSpace(format))
-                    {
-                        return DateTime.TryParse(strValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)
-                            ? (TResult)(object)dt
-                            : throw new InvalidCastException($"Could not convert '{strValue}' to DateTime.");
-                    }
-
-                    if (DateTime.TryParseExact(strValue, format, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtExact))
-                    {
-                        return (TResult)(object)dtExact;
-                    }
-
-                    throw new InvalidCastException($"Could not convert '{strValue}' to DateTime using format '{format}'.");
-                }
-
-                if (targetType.IsEnum)
-                {
-                    return Enum.TryParse(targetType, strValue, true, out var enumVal)
-                        ? (TResult)enumVal
-                        : throw new InvalidCastException($"Could not convert '{strValue}' to enum {targetType.Name}.");
-                }
-
-                return (TResult)Convert.ChangeType(value, targetType, CultureInfo.InvariantCulture);
-            }
-            catch (Exception ex) when (ex is not InvalidCastException && ex is not FormatException)
-            {
-                throw new InvalidCastException($"Unable to convert value '{value}' to {typeof(TResult).Name}.", ex);
-            }
-        }
-
-        // TYPE-based
-        private static TResult? ConvertValueStrict<TResult>(object? value)
-        {
-            if (value == null || value == DBNull.Value)
-            {
-                return default;
-            }
-
-            Type targetType = typeof(TResult);
-            Type? underlyingType = Nullable.GetUnderlyingType(targetType);
-
-            if (underlyingType != null)
-            {
-                targetType = underlyingType;
-            }
-
-            try
-            {
-                if (value.GetType() == targetType)
-                {
-                    return (TResult)value;
-                }
-
-                if (targetType == typeof(string))
-                {
-                    return (TResult)(object)value.ToString()!;
-                }
-
-                if (targetType == typeof(int))
-                {
-                    return (TResult)(object)Convert.ToInt32(value, CultureInfo.InvariantCulture);
-                }
-
-                if (targetType == typeof(long))
-                {
-                    return (TResult)(object)Convert.ToInt64(value, CultureInfo.InvariantCulture);
-                }
-
-                if (targetType == typeof(double))
-                {
-                    return (TResult)(object)Convert.ToDouble(value, CultureInfo.InvariantCulture);
-                }
-
-                if (targetType == typeof(float))
-                {
-                    return (TResult)(object)Convert.ToSingle(value, CultureInfo.InvariantCulture);
-                }
-
-                if (targetType == typeof(decimal))
-                {
-                    return (TResult)(object)Convert.ToDecimal(value, CultureInfo.InvariantCulture);
-                }
-
-                if (targetType == typeof(bool))
-                {
-                    if (value is bool b)
-                    {
-                        return (TResult)(object)b;
-                    }
-
-                    if (value is IConvertible)
-                    {
-                        return (TResult)(object)(Convert.ToDecimal(value, CultureInfo.InvariantCulture) != 0);
-                    }
-
-                    throw new InvalidCastException($"Could not convert '{value}' to Boolean.");
-                }
-
-                if (targetType == typeof(Guid))
-                {
-                    if (value is Guid g)
-                    {
-                        return (TResult)(object)g;
-                    }
-
-                    throw new InvalidCastException($"Could not convert '{value}' to Guid.");
-                }
-
-                if (targetType == typeof(DateTime))
-                {
-                    if (value is DateTime dt)
-                    {
-                        return (TResult)(object)dt;
-                    }
-
-                    throw new InvalidCastException($"Could not convert '{value}' to DateTime.");
-                }
-
-                if (targetType.IsEnum)
-                {
-                    return (TResult)Enum.ToObject(targetType, value);
-                }
-
-                return (TResult)Convert.ChangeType(value, targetType, CultureInfo.InvariantCulture);
-            }
-            catch (Exception ex) when (ex is not InvalidCastException && ex is not FormatException)
-            {
-                throw new InvalidCastException($"Unable to convert value '{value}' to {typeof(TResult).Name}.", ex);
-            }
+            return ValueConverter.To<TResult>(GetColumnValue(source, column));
         }
 
 
@@ -1153,31 +751,9 @@ namespace DBN.DatabaseManager.Abstractions
                 throw new DatabaseManagerException("Invalid arguments passed: reader is null.");
             }
 
-            var table = new DataTable();
+            var table = await DataTableLoader.LoadAsync(reader).ConfigureAwait(false);
 
-            for (int i = 0; i < reader.FieldCount; i++)
-            {
-                var colName = reader.GetName(i);
-                var colType = reader.GetFieldType(i);
-
-                var column = new DataColumn(colName, colType);
-                table.Columns.Add(column);
-            }
-
-            while (reader.Read())
-            {
-                var row = table.NewRow();
-
-                for (int i = 0; i < reader.FieldCount; i++)
-                {
-                    var value = reader.IsDBNull(i) ? DBNull.Value : reader.GetValue(i);
-                    row[i] = value;
-                }
-
-                table.Rows.Add(row);
-            }
-
-            await reader.DisposeAsync();
+            await reader.DisposeAsync().ConfigureAwait(false);
 
             return table;
         }
@@ -1334,7 +910,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// or <c>null</c> if no rows are present. For list types, an empty list is returned if no rows exist.
         /// </returns>
         /// <remarks>
-        /// This method uses a high-performance reflection-based mapper internally. Supports:
+        /// This method uses a cached, compiled mapper internally. Supports:
         /// <list type="bullet">
         /// <item>Case-insensitive property matching</item>
         /// <item>Optional <c>[MapsTo("ColumnName")]</c> attribute for custom column mapping</item>
@@ -1343,8 +919,8 @@ namespace DBN.DatabaseManager.Abstractions
         /// </remarks>
         public static async Task<T?> MapTo<T>(this DbDataReader reader)
         {
-            var result = FastMapper.MapReader(reader, typeof(T));
-            await reader.DisposeAsync();
+            var result = await FastMapper.MapReaderAsync(reader, typeof(T)).ConfigureAwait(false);
+            await reader.DisposeAsync().ConfigureAwait(false);
             return (T?)result;
         }
 
@@ -1469,27 +1045,13 @@ namespace DBN.DatabaseManager.Abstractions
         }
 
 
-        
-
         /// <summary>
-        /// Retrieves the value and the type of a specified column from a data source.
-        /// Supports <see cref="DbDataReader"/> and <see cref="DataRow"/> sources.
+        /// Reads a column from a <see cref="DbDataReader"/> or <see cref="DataRow"/>. <see cref="DBNull"/> becomes <c>null</c>.
         /// </summary>
-        /// <typeparam name="T">The type of the data source, either <see cref="DbDataReader"/> or <see cref="DataRow"/>.</typeparam>
-        /// <param name="source">The data source containing the column.</param>
-        /// <param name="column">The name of the column to retrieve.</param>
-        /// <returns>
-        /// A <see cref="DBValueType"/> containing:
-        /// <list type="bullet">
-        /// <item><description><see cref="DBValueType.Value"/> — the value of the column, or <c>null</c> if the column contains <see cref="DBNull"/> or <c>null</c>.</description></item>
-        /// <item><description><see cref="DBValueType.PropertyType"/> — the .NET type of the column.</description></item>
-        /// </list>
-        /// </returns>
         /// <exception cref="DatabaseManagerException">
-        /// Thrown if <paramref name="source"/> is <c>null</c>, <paramref name="column"/> is null or whitespace, 
-        /// the column does not exist, or the <paramref name="source"/> type is unsupported.
+        /// Thrown if the source is <c>null</c>, the column name is blank, or the column does not exist.
         /// </exception>
-        private static DBValueType? GetColumnObject<T>(T source, string column)
+        private static object? GetColumnValue<T>(T source, string column)
         {
             if (source == null)
             {
@@ -1501,87 +1063,66 @@ namespace DBN.DatabaseManager.Abstractions
                 throw new DatabaseManagerException("Invalid arguments passed: column name is null or empty");
             }
 
+            object value;
+
             if (source is DbDataReader reader)
             {
+                var ordinal = GetOrdinalCached(reader, column);
+
+                if (ordinal < 0)
+                {
+                    throw ColumnNotFound(column, GetDBColumns(reader));
+                }
+
                 try
                 {
-                    int ordinal = GetOrdinalCached(reader, column);
-
-                    var value = reader.GetValue(ordinal);
-
-                    var valueInfo = new DBValueType
-                    {
-                        Value = value is DBNull ? null : value,
-                        PropertyType = reader.GetFieldType(ordinal)
-                    };
-
-                    return valueInfo;
-                }
-                catch (IndexOutOfRangeException exc)
-                {
-                    throw new DatabaseManagerException(
-                        $"Column '{column}' does not exist. Available columns: " +
-                        string.Join(", ", Enumerable.Range(0, reader.FieldCount).Select(reader.GetName)), exc);
+                    value = reader.GetValue(ordinal);
                 }
                 catch (Exception exc)
                 {
                     throw new DatabaseManagerException($"Error accessing column '{column}': {exc.Message}", exc);
                 }
             }
-
-            if (source is DataRow row)
+            else if (source is DataRow row)
             {
-                if (row.Table == null || row.Table.Rows.Count == 0)
-                {
-                    throw new DatabaseManagerException($"Invalid arguments passed: the dataRow is not associated with a valid table or the table has no rows.");
-                }
+                var dataColumn = row.Table.Columns[column] ?? throw ColumnNotFound(column, row.Table.Columns.Cast<DataColumn>().Select(c => c.ColumnName));
 
-                if (!row.Table.Columns.Contains(column))
-                {
-                    throw new DatabaseManagerException(
-                        $"Column '{column}' does not exist. Available columns: " +
-                        string.Join(", ", row.Table.Columns.Cast<DataColumn>().Select(c => c.ColumnName)));
-                }
-
-                var columnObj = row.Table.Columns[column];
-
-                if (columnObj == null)
-                {
-                    throw new DatabaseManagerException($"Column '{column}' does not exist. Available columns: " + string.Join(", ", row.Table.Columns.Cast<DataColumn>().Select(c => c.ColumnName)));
-                }
-
-                var value = row[columnObj];
-
-                return new DBValueType
-                {
-                    Value = value is DBNull ? null : value,
-                    PropertyType = columnObj.DataType
-                };
+                value = row[dataColumn];
+            }
+            else
+            {
+                throw new DatabaseManagerException($"Invalid arguments passed: source of type '{source.GetType().Name}' is not supported.");
             }
 
-            throw new DatabaseManagerException($"Invalid arguments passed: source of type '{source?.GetType().Name ?? "null"}' is not supported.");
+            return value is DBNull ? null : value;
         }
 
+        private static DatabaseManagerException ColumnNotFound(string column, IEnumerable<string> available)
+        {
+            return new DatabaseManagerException($"Column '{column}' does not exist. Available columns: {string.Join(", ", available)}");
+        }
+
+        /// <summary>Returns the position of a column, or -1 when it does not exist.</summary>
         private static int GetOrdinalCached(DbDataReader reader, string column)
         {
-            var map = OrdinalCache.GetValue(reader, _ => new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
+            var map = OrdinalCache.GetValue(reader, static _ => new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
 
-            // Load cache once
-            if (map.Count == 0)
+            // NextResult() changes the columns of the same reader, so check that the cached position still fits.
+            if (map.TryGetValue(column, out var ordinal)
+                && ordinal < reader.FieldCount
+                && string.Equals(reader.GetName(ordinal), column, StringComparison.OrdinalIgnoreCase))
             {
-                for (int i = 0; i < reader.FieldCount; i++)
-                {
-                    map[reader.GetName(i)] = i;
-                }
+                return ordinal;
             }
 
-            // Try get
-            if (!map.TryGetValue(column, out var ordinal))
+            map.Clear();
+
+            for (int i = 0; i < reader.FieldCount; i++)
             {
-                throw new IndexOutOfRangeException($"Column '{column}' not found.");
+                map[reader.GetName(i)] = i;
             }
 
-            return ordinal;
+            return map.TryGetValue(column, out ordinal) ? ordinal : -1;
         }
 
         private static readonly JsonSerializerOptions _defaultJsonOptions = new()
@@ -1597,16 +1138,6 @@ namespace DBN.DatabaseManager.Abstractions
         private static readonly JsonSerializerOptions _jsonCaseJsonOptions = new()
         {
             PropertyNameCaseInsensitive = true
-        };
-
-        private static readonly HashSet<string> TrueValues = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "TRUE", "1", "Y", "YES", "ON", "ENABLED", "ACTIVE", "T", "OK", "PASS", "SUCCESS", "UP", "OPEN", "VALID", "CONFIRM", "AGREE", "ALLOW"
-        };
-
-        private static readonly HashSet<string> FalseValues = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "FALSE", "0", "N", "NO", "OFF", "DISABLED", "INACTIVE", "F", "FAIL", "ERROR", "DOWN", "CLOSED", "INVALID", "REJECT", "DISALLOW"
         };
     }
 }

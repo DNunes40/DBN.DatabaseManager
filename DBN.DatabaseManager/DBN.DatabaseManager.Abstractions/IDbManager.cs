@@ -61,6 +61,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="procedureName">The name of the stored procedure to execute.</param>
         /// <param name="parameters">An optional array of <see cref="DbParameter"/> for the procedure.</param>
         /// <returns>A <see cref="DbDataReader"/> representing the result set of the procedure.</returns>
+        /// <remarks>Some providers, such as SQL Server, only fill output parameters once the reader is closed.</remarks>
         /// <exception cref="DatabaseManagerException">
         /// Thrown if execution fails. Includes the SQL command text and parameters for debugging.
         /// </exception>
@@ -168,6 +169,7 @@ namespace DBN.DatabaseManager.Abstractions
         /// <param name="parameters">Optional parameters for the query.</param>
         /// <returns>A task that represents the asynchronous operation. 
         /// The task result contains the scalar value converted to <typeparamref name="T"/> or <c>default(T)</c> if null.</returns>
+        /// <exception cref="DatabaseManagerException">Thrown if execution fails or the value cannot be converted to <typeparamref name="T"/>.</exception>
         Task<T?> ExecuteScalarAsync<T>(string sql, params DbParameter[] parameters);
 
         /// <summary> 
